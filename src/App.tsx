@@ -8,16 +8,22 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   ImagePlus,
+  KeyRound,
   Link2,
   Loader2,
+  LogOut,
+  Moon,
   RotateCcw,
   RotateCw,
   Sparkles,
+  Sun,
   Trash2,
   Unlink2,
   Upload,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal.tsx';
 import { CompareCanvas, type PreviewMode } from './components/CompareCanvas.tsx';
+import { LoginPage } from './components/LoginPage.tsx';
 import { RetentionVault } from './components/RetentionVault.tsx';
 import type {
   OutputFormat,
@@ -50,6 +56,19 @@ import {
 type ControlTab = 'dimensions' | 'transform' | 'export';
 type ScaleMode = 'resize' | 'upscale';
 type CompressionMode = 'quality' | 'target-kb';
+type ThemeMode = 'dark' | 'light';
+
+const THEME_STORAGE_KEY = 'clearframe_theme';
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'dark';
+}
 
 const FORMAT_OPTIONS: { value: OutputFormat; label: string }[] = [
   { value: 'webp', label: 'WebP' },
@@ -67,6 +86,10 @@ const FIT_OPTIONS: { value: ResizeFit; label: string }[] = [
 const UPSCALE_MULTIPLIERS = [1.5, 2, 3, 4] as const;
 
 export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
+  const [authenticatedUser, setAuthenticatedUser] = useState<string | null>(null);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlsRef = useRef<Map<string, string>>(new Map());
 
@@ -113,6 +136,16 @@ export default function App() {
   const [compressionMode, setCompressionMode] = useState<CompressionMode>('quality');
   const [quality, setQuality] = useState(82);
   const [targetMaxKb, setTargetMaxKb] = useState<string>('250');
+
+  // Sync Tailwind v4 `.dark` class on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const getOrCreateObjectUrl = useCallback((key: string, blob: Blob | null, deleted: boolean): string | null => {
     const existing = objectUrlsRef.current.get(key);
@@ -577,7 +610,6 @@ export default function App() {
   const handleRotate = (delta: 90 | -90) => {
     const nextRot = (((rotation + delta) % 360) + 360) % 360 as RotationDegrees;
     setRotation(nextRot);
-    // Swap current width/height inputs so preview matches orientation
     const prevW = targetWidth;
     const prevH = targetHeight;
     setTargetWidth(prevH);
@@ -704,7 +736,6 @@ export default function App() {
     if (!rec || rec.deleted || !rec.blob) return;
 
     try {
-      // Clipboard API reliably accepts image/png; convert via canvas if needed
       let pngBlob = rec.blob;
       if (rec.blob.type !== 'image/png') {
         const bitmap = await createImageBitmap(rec.blob);
@@ -793,13 +824,23 @@ export default function App() {
     fileInputRef.current?.click();
   };
 
+  if (!authenticatedUser) {
+    return (
+      <LoginPage
+        theme={theme}
+        onToggleTheme={setTheme}
+        onLoginSuccess={(user) => setAuthenticatedUser(user)}
+      />
+    );
+  }
+
   const savingsPercent =
     selectedUpload && activeResult && !activeResult.deleted
       ? calcSavingsPercent(selectedUpload.sizeBytes, activeResult.sizeBytes)
       : null;
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-100 text-zinc-950">
+    <div className="flex min-h-screen flex-col bg-zinc-100 text-zinc-950 dark:bg-black dark:text-zinc-50 transition-colors duration-200">
       <input
         ref={fileInputRef}
         type="file"
@@ -809,32 +850,39 @@ export default function App() {
         onChange={handleFileInputChange}
       />
 
+      {showAccountModal && (
+        <AccountModal
+          onClose={() => setShowAccountModal(false)}
+          onCredentialsUpdated={(newUser) => setAuthenticatedUser(newUser)}
+        />
+      )}
+
       {/* Top Navigation Bar — 3-Zone Contract */}
-      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur-xs">
+      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur-xs dark:border-zinc-800 dark:bg-zinc-950/95">
         <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-8 px-6 py-3.5">
           <a
             href="#workspace"
-            className="font-doto text-xl font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
+            className="font-doto text-xl font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap shrink-0"
           >
             CLEARFRAME
           </a>
 
-          <nav className="hidden items-center gap-7 text-sm font-medium text-zinc-600 md:flex">
+          <nav className="hidden items-center gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400 md:flex">
             <a
               href="#workspace"
-              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Studio
             </a>
             <a
               href="#vault"
-              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Retention Vault
             </a>
             <a
               href="#policy"
-              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Purge Rules
             </a>
@@ -845,7 +893,7 @@ export default function App() {
               type="button"
               onClick={openFilePicker}
               disabled={isUploading}
-              className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#D71921] disabled:opacity-60 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#D71921] disabled:opacity-60 dark:bg-white dark:text-zinc-950 dark:hover:bg-[#D71921] dark:hover:text-white whitespace-nowrap shrink-0"
             >
               {isUploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -858,10 +906,74 @@ export default function App() {
         </div>
       </header>
 
+      {/* Workspace Control Strip: Theme Switch (Black / White), Account, Sign Out */}
+      <div className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-900 dark:bg-zinc-950/60">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-6 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
+            <span>Signed in as</span>
+            <span className="font-mono-tabular font-semibold text-zinc-950 dark:text-white">
+              {authenticatedUser}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Black / White Theme Switcher */}
+            <div
+              role="group"
+              aria-label="Theme mode"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
+            >
+              <button
+                type="button"
+                onClick={() => setTheme('light')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  theme === 'light'
+                    ? 'bg-zinc-950 text-white'
+                    : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" />
+                <span>White</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme('dark')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  theme === 'dark'
+                    ? 'bg-white text-zinc-950'
+                    : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" />
+                <span>Black</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAccountModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Credentials</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAuthenticatedUser(null)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <main id="workspace" className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-8">
         {/* Feedback banners */}
         {errorMessage && (
-          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
             <div className="flex items-center gap-2.5">
               <AlertCircle className="h-4 w-4 shrink-0 text-[#D71921]" />
               <span>{errorMessage}</span>
@@ -869,7 +981,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setErrorMessage(null)}
-              className="text-xs font-semibold text-red-800 hover:text-red-950 whitespace-nowrap shrink-0"
+              className="text-xs font-semibold text-red-800 hover:text-red-950 dark:text-red-300 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>
@@ -877,15 +989,15 @@ export default function App() {
         )}
 
         {noticeMessage && (
-          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-900">
+          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-900 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
             <div className="flex items-center gap-2.5">
-              <Check className="h-4 w-4 shrink-0 text-emerald-700" />
+              <Check className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
               <span>{noticeMessage}</span>
             </div>
             <button
               type="button"
               onClick={() => setNoticeMessage(null)}
-              className="text-xs font-semibold text-zinc-700 hover:text-zinc-950 whitespace-nowrap shrink-0"
+              className="text-xs font-semibold text-zinc-700 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>
@@ -896,10 +1008,10 @@ export default function App() {
         {!selectedUpload ? (
           <section className="py-6">
             <div className="max-w-3xl">
-              <h1 className="font-doto text-3xl font-bold tracking-tight text-zinc-950 sm:text-5xl [text-wrap:balance]">
+              <h1 className="font-doto text-3xl font-bold tracking-tight text-zinc-950 dark:text-white sm:text-5xl [text-wrap:balance]">
                 Compress, resize &amp; upscale images with automatic deletion
               </h1>
-              <p className="mt-4 max-w-2xl text-base leading-relaxed text-zinc-600">
+              <p className="mt-4 max-w-2xl text-base leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Drop one or multiple pictures to compress, resize, upscale with edge sharpening, or hit an exact KB target.
                 When you download a result, the uploaded original automatically deletes after 3 minutes and the result deletes after 5 minutes.
               </p>
@@ -914,11 +1026,11 @@ export default function App() {
               onDrop={handleDrop}
               className={`bg-dot-surface mt-8 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-colors ${
                 isDragging
-                  ? 'border-[#D71921] bg-red-50/30'
-                  : 'border-zinc-300 hover:border-zinc-500'
+                  ? 'border-[#D71921] bg-red-50/30 dark:bg-red-950/20'
+                  : 'border-zinc-300 hover:border-zinc-500 dark:border-zinc-800 dark:hover:border-zinc-600'
               }`}
             >
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-900 shadow-xs">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-900 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-white">
                 {isUploading ? (
                   <Loader2 className="h-6 w-6 animate-spin text-[#D71921]" />
                 ) : (
@@ -926,10 +1038,10 @@ export default function App() {
                 )}
               </div>
 
-              <h2 className="font-doto text-lg font-bold text-zinc-950">
+              <h2 className="font-doto text-lg font-bold text-zinc-950 dark:text-white">
                 {isUploading ? 'Inspecting and optimizing...' : 'Drop pictures here to start'}
               </h2>
-              <p className="mt-1.5 text-sm text-zinc-600">
+              <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
                 JPEG · PNG · WebP · AVIF · GIF · BMP · Batch upload supported · Up to 50 MB each
               </p>
 
@@ -949,12 +1061,12 @@ export default function App() {
           <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
             {/* Left Stage: Preview & Live Countdown Strip */}
             <div className="space-y-4 lg:col-span-8">
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950">
                 <div className="min-w-0">
-                  <h1 className="truncate text-base font-semibold text-zinc-950">
+                  <h1 className="truncate text-base font-semibold text-zinc-950 dark:text-white">
                     {selectedUpload.originalName}
                   </h1>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-tabular text-xs text-zinc-600">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-tabular text-xs text-zinc-600 dark:text-zinc-400">
                     <span>{selectedUpload.format.toUpperCase()}</span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -965,7 +1077,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1">
+                <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                   {(
                     [
                       { id: 'side-by-side', label: 'Side by Side' },
@@ -979,8 +1091,8 @@ export default function App() {
                       onClick={() => setPreviewMode(tab.id)}
                       className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         previewMode === tab.id
-                          ? 'bg-white text-zinc-950 shadow-xs'
-                          : 'text-zinc-600 hover:text-zinc-950'
+                          ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                          : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                       }`}
                     >
                       {tab.label}
@@ -1031,9 +1143,11 @@ export default function App() {
             </div>
 
             {/* Right Control Rail */}
-            <aside className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-4">
-              <div className="flex items-center justify-between border-b border-zinc-200 pb-3.5">
-                <h2 className="font-doto text-base font-bold text-zinc-950">Studio Controls</h2>
+            <aside className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950 lg:col-span-4">
+              <div className="flex items-center justify-between border-b border-zinc-200 pb-3.5 dark:border-zinc-800">
+                <h2 className="font-doto text-base font-bold text-zinc-950 dark:text-white">
+                  Studio Controls
+                </h2>
                 <button
                   type="button"
                   onClick={openFilePicker}
@@ -1044,7 +1158,7 @@ export default function App() {
               </div>
 
               {/* Control Section Tabs */}
-              <div className="mt-3.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1">
+              <div className="mt-3.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                 {(
                   [
                     { id: 'dimensions', label: 'Scale / Size' },
@@ -1058,8 +1172,8 @@ export default function App() {
                     onClick={() => setControlTab(t.id)}
                     className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       controlTab === t.id
-                        ? 'bg-white text-zinc-950 shadow-xs'
-                        : 'text-zinc-600 hover:text-zinc-950'
+                        ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                        : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                     }`}
                   >
                     {t.label}
@@ -1070,16 +1184,15 @@ export default function App() {
               {/* TAB 1: Resize & Upscale */}
               {controlTab === 'dimensions' && (
                 <div className="mt-4 space-y-4">
-                  {/* Resize vs Upscale Toggle */}
-                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1">
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900">
                     <button
                       type="button"
                       disabled={selectedUpload.deleted}
                       onClick={() => handleSelectScaleMode('resize')}
                       className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                         scaleMode === 'resize'
-                          ? 'bg-zinc-950 text-white'
-                          : 'text-zinc-600 hover:text-zinc-950'
+                          ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
+                          : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                       }`}
                     >
                       Resize
@@ -1091,7 +1204,7 @@ export default function App() {
                       className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                         scaleMode === 'upscale'
                           ? 'bg-[#D71921] text-white'
-                          : 'text-zinc-600 hover:text-zinc-950'
+                          : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                       }`}
                     >
                       <Sparkles className="h-3 w-3" />
@@ -1103,8 +1216,10 @@ export default function App() {
                     <div className="space-y-3.5">
                       <div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-zinc-800">Upscale Multiplier</span>
-                          <span className="font-mono-tabular text-zinc-600">
+                          <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                            Upscale Multiplier
+                          </span>
+                          <span className="font-mono-tabular text-zinc-600 dark:text-zinc-400">
                             {targetWidth} × {targetHeight} px
                           </span>
                         </div>
@@ -1117,8 +1232,8 @@ export default function App() {
                               onClick={() => applyUpscaleMultiplier(mult)}
                               className={`rounded-lg border py-2 font-mono-tabular text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                                 upscaleFactor === mult
-                                  ? 'border-zinc-950 bg-zinc-950 text-white'
-                                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                                  ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
                               }`}
                             >
                               {mult}×
@@ -1129,7 +1244,10 @@ export default function App() {
 
                       <div>
                         <div className="flex items-center justify-between">
-                          <label htmlFor="sharpen-slider" className="text-xs font-semibold text-zinc-800">
+                          <label
+                            htmlFor="sharpen-slider"
+                            className="text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                          >
                             Detail Sharpening
                           </label>
                           <span className="font-mono-tabular text-xs font-semibold text-[#D71921]">
@@ -1161,8 +1279,8 @@ export default function App() {
                               onClick={() => setSharpen(s.val)}
                               className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                                 sharpen === s.val
-                                  ? 'border-zinc-950 bg-zinc-950 text-white'
-                                  : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                                  ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                                  : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
                               }`}
                             >
                               {s.label}
@@ -1174,14 +1292,16 @@ export default function App() {
                   ) : (
                     <div className="space-y-3">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-semibold text-zinc-800">Dimensions (px)</label>
+                        <label className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                          Dimensions (px)
+                        </label>
                         <button
                           type="button"
                           onClick={() => setLockAspect((prev) => !prev)}
                           className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                             lockAspect
-                              ? 'bg-zinc-100 text-zinc-950'
-                              : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                              ? 'bg-zinc-100 text-zinc-950 dark:bg-zinc-800 dark:text-white'
+                              : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800'
                           }`}
                         >
                           {lockAspect ? <Link2 className="h-3.5 w-3.5" /> : <Unlink2 className="h-3.5 w-3.5" />}
@@ -1191,7 +1311,10 @@ export default function App() {
 
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label htmlFor="width-input" className="block text-[11px] font-medium text-zinc-500">
+                          <label
+                            htmlFor="width-input"
+                            className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                          >
                             Width
                           </label>
                           <input
@@ -1202,11 +1325,14 @@ export default function App() {
                             value={targetWidth}
                             disabled={selectedUpload.deleted}
                             onChange={(e) => handleWidthChange(e.target.value)}
-                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400"
+                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white dark:disabled:bg-zinc-950"
                           />
                         </div>
                         <div>
-                          <label htmlFor="height-input" className="block text-[11px] font-medium text-zinc-500">
+                          <label
+                            htmlFor="height-input"
+                            className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                          >
                             Height
                           </label>
                           <input
@@ -1217,7 +1343,7 @@ export default function App() {
                             value={targetHeight}
                             disabled={selectedUpload.deleted}
                             onChange={(e) => handleHeightChange(e.target.value)}
-                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400"
+                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white dark:disabled:bg-zinc-950"
                           />
                         </div>
                       </div>
@@ -1237,7 +1363,7 @@ export default function App() {
                             type="button"
                             disabled={selectedUpload.deleted}
                             onClick={() => applyPresetWidth(preset.val)}
-                            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
                           >
                             {preset.label}
                           </button>
@@ -1245,8 +1371,10 @@ export default function App() {
                       </div>
 
                       <div>
-                        <span className="block text-xs font-medium text-zinc-700">Resize Behavior</span>
-                        <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1">
+                        <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                          Resize Behavior
+                        </span>
+                        <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                           {FIT_OPTIONS.map((opt) => (
                             <button
                               key={opt.value}
@@ -1255,8 +1383,8 @@ export default function App() {
                               onClick={() => setFitMode(opt.value)}
                               className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                                 fitMode === opt.value
-                                  ? 'bg-white text-zinc-950 shadow-xs'
-                                  : 'text-zinc-600 hover:text-zinc-950'
+                                  ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                  : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                               }`}
                             >
                               {opt.label}
@@ -1265,13 +1393,13 @@ export default function App() {
                         </div>
                       </div>
 
-                      <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700">
+                      <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700 dark:text-zinc-300">
                         <input
                           type="checkbox"
                           checked={withoutEnlargement}
                           disabled={selectedUpload.deleted}
                           onChange={(e) => setWithoutEnlargement(e.target.checked)}
-                          className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950"
+                          className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950 dark:border-zinc-700 dark:bg-zinc-900"
                         />
                         <span>Prevent upscaling beyond original size</span>
                       </label>
@@ -1285,15 +1413,19 @@ export default function App() {
                 <div className="mt-4 space-y-4">
                   <div>
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-800">Orientation &amp; Flip</span>
-                      <span className="font-mono-tabular text-[11px] text-zinc-500">{rotation}°</span>
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        Orientation &amp; Flip
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {rotation}°
+                      </span>
                     </div>
                     <div className="mt-2 grid grid-cols-4 gap-1.5">
                       <button
                         type="button"
                         disabled={selectedUpload.deleted}
                         onClick={() => handleRotate(-90)}
-                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                         title="Rotate 90° Left"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
@@ -1303,7 +1435,7 @@ export default function App() {
                         type="button"
                         disabled={selectedUpload.deleted}
                         onClick={() => handleRotate(90)}
-                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                         title="Rotate 90° Right"
                       >
                         <RotateCw className="h-3.5 w-3.5" />
@@ -1315,8 +1447,8 @@ export default function App() {
                         onClick={() => setFlipH((prev) => !prev)}
                         className={`inline-flex items-center justify-center gap-1 rounded-lg border py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
                           flipH
-                            ? 'border-zinc-950 bg-zinc-950 text-white'
-                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50'
+                            ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800'
                         }`}
                         title="Flip Horizontally"
                       >
@@ -1329,8 +1461,8 @@ export default function App() {
                         onClick={() => setFlipV((prev) => !prev)}
                         className={`inline-flex items-center justify-center gap-1 rounded-lg border py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
                           flipV
-                            ? 'border-zinc-950 bg-zinc-950 text-white'
-                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50'
+                            ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800'
                         }`}
                         title="Flip Vertically"
                       >
@@ -1340,9 +1472,11 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="space-y-3 border-t border-zinc-200 pt-3.5">
+                  <div className="space-y-3 border-t border-zinc-200 pt-3.5 dark:border-zinc-800">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-800">Tone Adjustments</span>
+                      <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        Tone Adjustments
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -1351,7 +1485,7 @@ export default function App() {
                           setSaturation(100);
                           setGrayscale(false);
                         }}
-                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900"
+                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
                       >
                         Reset Tone
                       </button>
@@ -1359,8 +1493,8 @@ export default function App() {
 
                     <div>
                       <div className="flex justify-between text-xs">
-                        <span className="text-zinc-700">Brightness</span>
-                        <span className="font-mono-tabular text-zinc-900">{brightness}%</span>
+                        <span className="text-zinc-700 dark:text-zinc-300">Brightness</span>
+                        <span className="font-mono-tabular text-zinc-900 dark:text-zinc-100">{brightness}%</span>
                       </div>
                       <input
                         type="range"
@@ -1375,8 +1509,8 @@ export default function App() {
 
                     <div>
                       <div className="flex justify-between text-xs">
-                        <span className="text-zinc-700">Contrast</span>
-                        <span className="font-mono-tabular text-zinc-900">{contrast}%</span>
+                        <span className="text-zinc-700 dark:text-zinc-300">Contrast</span>
+                        <span className="font-mono-tabular text-zinc-900 dark:text-zinc-100">{contrast}%</span>
                       </div>
                       <input
                         type="range"
@@ -1391,8 +1525,8 @@ export default function App() {
 
                     <div>
                       <div className="flex justify-between text-xs">
-                        <span className="text-zinc-700">Saturation</span>
-                        <span className="font-mono-tabular text-zinc-900">{saturation}%</span>
+                        <span className="text-zinc-700 dark:text-zinc-300">Saturation</span>
+                        <span className="font-mono-tabular text-zinc-900 dark:text-zinc-100">{saturation}%</span>
                       </div>
                       <input
                         type="range"
@@ -1405,13 +1539,13 @@ export default function App() {
                       />
                     </div>
 
-                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700">
+                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700 dark:text-zinc-300">
                       <input
                         type="checkbox"
                         checked={grayscale}
                         disabled={selectedUpload.deleted}
                         onChange={(e) => setGrayscale(e.target.checked)}
-                        className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950"
+                        className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950 dark:border-zinc-700 dark:bg-zinc-900"
                       />
                       <span>Monochrome (Black &amp; White)</span>
                     </label>
@@ -1423,8 +1557,10 @@ export default function App() {
               {controlTab === 'export' && (
                 <div className="mt-4 space-y-4">
                   <div>
-                    <span className="block text-xs font-semibold text-zinc-800">Output Format</span>
-                    <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1">
+                    <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Output Format
+                    </span>
+                    <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                       {FORMAT_OPTIONS.map((fmt) => {
                         const disabledFmt = fmt.value === 'avif' && !avifSupported;
                         return (
@@ -1436,8 +1572,8 @@ export default function App() {
                             onClick={() => setOutputFormat(fmt.value)}
                             className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                               outputFormat === fmt.value
-                                ? 'bg-white text-zinc-950 shadow-xs'
-                                : 'text-zinc-600 hover:text-zinc-950'
+                                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                             } disabled:opacity-40`}
                           >
                             {fmt.label}
@@ -1449,15 +1585,17 @@ export default function App() {
 
                   {outputFormat !== 'png' && (
                     <div>
-                      <span className="block text-xs font-semibold text-zinc-800">Compression Mode</span>
-                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1">
+                      <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                        Compression Mode
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                         <button
                           type="button"
                           onClick={() => setCompressionMode('quality')}
                           className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                             compressionMode === 'quality'
-                              ? 'bg-white text-zinc-950 shadow-xs'
-                              : 'text-zinc-600 hover:text-zinc-950'
+                              ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                              : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                           }`}
                         >
                           Quality Slider
@@ -1467,8 +1605,8 @@ export default function App() {
                           onClick={() => setCompressionMode('target-kb')}
                           className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                             compressionMode === 'target-kb'
-                              ? 'bg-white text-zinc-950 shadow-xs'
-                              : 'text-zinc-600 hover:text-zinc-950'
+                              ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                              : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                           }`}
                         >
                           Target Max KB
@@ -1478,13 +1616,16 @@ export default function App() {
                   )}
 
                   {outputFormat === 'png' ? (
-                    <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600">
+                    <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
                       PNG exports use lossless compression. Switch to WebP or JPEG for target file size or quality control.
                     </p>
                   ) : compressionMode === 'quality' ? (
                     <div>
                       <div className="flex items-center justify-between">
-                        <label htmlFor="quality-slider" className="text-xs font-semibold text-zinc-800">
+                        <label
+                          htmlFor="quality-slider"
+                          className="text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                        >
                           Compression Quality
                         </label>
                         <span className="font-mono-tabular text-xs font-semibold text-[#D71921]">
@@ -1502,14 +1643,17 @@ export default function App() {
                         onChange={(e) => setQuality(Number(e.target.value))}
                         className="studio-slider mt-2 w-full"
                       />
-                      <div className="mt-1 flex justify-between text-[11px] text-zinc-500">
+                      <div className="mt-1 flex justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
                         <span>Smaller file</span>
                         <span>Higher fidelity</span>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      <label htmlFor="target-kb-input" className="block text-xs font-semibold text-zinc-800">
+                      <label
+                        htmlFor="target-kb-input"
+                        className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                      >
                         Max Target File Size (KB)
                       </label>
                       <input
@@ -1520,7 +1664,7 @@ export default function App() {
                         value={targetMaxKb}
                         disabled={selectedUpload.deleted}
                         onChange={(e) => setTargetMaxKb(e.target.value)}
-                        className="font-mono-tabular w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                        className="font-mono-tabular w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white"
                       />
                       <div className="flex flex-wrap gap-1.5">
                         {['100', '250', '500', '1000'].map((kb) => (
@@ -1530,8 +1674,8 @@ export default function App() {
                             onClick={() => setTargetMaxKb(kb)}
                             className={`rounded-md border px-2.5 py-1 font-mono-tabular text-xs font-medium whitespace-nowrap shrink-0 ${
                               targetMaxKb === kb
-                                ? 'border-zinc-950 bg-zinc-950 text-white'
-                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                                ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
                             }`}
                           >
                             {kb} KB
@@ -1541,19 +1685,19 @@ export default function App() {
                     </div>
                   )}
 
-                  <p className="text-[11px] leading-relaxed text-zinc-500">
+                  <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     Camera EXIF and GPS metadata are automatically stripped during export.
                   </p>
                 </div>
               )}
 
               {/* Action Buttons */}
-              <div className="mt-6 space-y-2.5 border-t border-zinc-200 pt-5">
+              <div className="mt-6 space-y-2.5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
                 <button
                   type="button"
                   onClick={handleApplyProcess}
                   disabled={isProcessing || selectedUpload.deleted}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                 >
                   {isProcessing && <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />}
                   <span>
@@ -1571,10 +1715,10 @@ export default function App() {
                     onClick={() => void handleCopyResult()}
                     disabled={!activeResult || activeResult.deleted || isProcessing}
                     title="Copy processed image to clipboard"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
                   >
                     {copiedFeedback ? (
-                      <Check className="h-4 w-4 text-emerald-700" />
+                      <Check className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
                     ) : (
                       <Copy className="h-4 w-4" />
                     )}
@@ -1603,16 +1747,16 @@ export default function App() {
                 </div>
 
                 {activeResult && !activeResult.deleted && (
-                  <div className="pt-1 text-center text-xs text-zinc-600">
-                    <span className="font-mono-tabular font-medium text-zinc-900">
+                  <div className="pt-1 text-center text-xs text-zinc-600 dark:text-zinc-400">
+                    <span className="font-mono-tabular font-medium text-zinc-900 dark:text-zinc-100">
                       {formatBytes(selectedUpload.sizeBytes)} → {formatBytes(activeResult.sizeBytes)}
                     </span>
                     {savingsPercent !== null && savingsPercent > 0 ? (
-                      <span className="ml-1.5 font-semibold text-emerald-700">
+                      <span className="ml-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
                         ({savingsPercent}% saved)
                       </span>
                     ) : null}
-                    <p className="mt-1 text-[11px] text-zinc-500">
+                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
                       Download triggers 3:00 source &amp; 5:00 result deletion.
                     </p>
                   </div>
@@ -1637,43 +1781,43 @@ export default function App() {
         />
 
         {/* Retention Policy Explanation Strip */}
-        <section id="policy" className="mt-12 border-t border-zinc-200 pt-8">
-          <h2 className="font-doto text-xl font-bold tracking-tight text-zinc-950">
+        <section id="policy" className="mt-12 border-t border-zinc-200 pt-8 dark:border-zinc-800">
+          <h2 className="font-doto text-xl font-bold tracking-tight text-zinc-950 dark:text-white">
             Timed Automatic Deletion Policy
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-zinc-200 bg-white p-5">
-              <div className="font-mono-tabular text-xs font-semibold text-zinc-500">
+            <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="font-mono-tabular text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                 01. STUDIO ENGINE
               </div>
-              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
                 Upscale, Resize &amp; Compress
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Process images directly in your browser with progressive 2×–4× upscaling, edge sharpening, tone edits, and target-KB compression.
               </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-200 bg-white p-5">
-              <div className="font-mono-tabular text-xs font-semibold text-amber-700">
+            <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="font-mono-tabular text-xs font-semibold text-amber-700 dark:text-amber-400">
                 02. 3:00 SOURCE PURGE
               </div>
-              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
                 Uploaded Picture Deletes at 03:00
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                 The moment you download a processed result, a 3-minute timer starts and permanently purges the uploaded original file.
               </p>
             </div>
 
-            <div className="rounded-xl border border-zinc-200 bg-white p-5">
-              <div className="font-mono-tabular text-xs font-semibold text-[#D71921]">
+            <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="font-mono-tabular text-xs font-semibold text-[#D71921] dark:text-[#ff4d55]">
                 03. 5:00 RESULT PURGE
               </div>
-              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950 dark:text-white">
                 Result Picture Deletes at 05:00
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Your exported picture stays available for 5 minutes after download, then automatically purges from temporary browser storage.
               </p>
             </div>
@@ -1682,14 +1826,16 @@ export default function App() {
       </main>
 
       {/* Clean Studio Footer */}
-      <footer className="mt-12 border-t border-zinc-200 bg-white">
-        <div className="mx-auto flex max-w-[1280px] flex-col items-center justify-between gap-3 px-6 py-6 text-xs text-zinc-600 sm:flex-row">
+      <footer className="mt-12 border-t border-zinc-200 bg-white dark:border-zinc-900 dark:bg-zinc-950">
+        <div className="mx-auto flex max-w-[1280px] flex-col items-center justify-between gap-3 px-6 py-6 text-xs text-zinc-600 dark:text-zinc-400 sm:flex-row">
           <div className="flex items-center gap-3">
-            <span className="font-doto text-sm font-bold text-zinc-950">CLEARFRAME</span>
+            <span className="font-doto text-sm font-bold text-zinc-950 dark:text-white">
+              CLEARFRAME
+            </span>
             <span aria-hidden="true">·</span>
             <span>Ephemeral Image Studio</span>
           </div>
-          <p className="font-doto text-xs font-semibold tracking-wide text-zinc-900">
+          <p className="font-doto text-xs font-semibold tracking-wide text-zinc-900 dark:text-zinc-100">
             Developed by NAAVE SOLUTIONS 2026
           </p>
         </div>
@@ -1730,18 +1876,18 @@ function RetentionTimerCard({
     remainingMs !== null ? Math.min(100, Math.max(0, (remainingMs / totalMs) * 100)) : 100;
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-4">
+    <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-zinc-950">{title}</h3>
-          <p className="mt-0.5 text-xs text-zinc-500">{policyLabel}</p>
+          <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">{title}</h3>
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">{policyLabel}</p>
         </div>
 
         {!deleted && hasResult && onDeleteNow && (
           <button
             type="button"
             onClick={onDeleteNow}
-            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
           >
             <Trash2 className="h-3 w-3" />
             <span>Delete Now</span>
@@ -1752,33 +1898,37 @@ function RetentionTimerCard({
       <div className="mt-3">
         {deleted ? (
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-zinc-800">
+            <span className="font-semibold text-zinc-800 dark:text-zinc-200">
               {deletionReason === 'manual' ? 'Deleted manually' : 'Automatically deleted'}
             </span>
             {deletedAt ? (
-              <span className="font-mono-tabular text-zinc-500">
+              <span className="font-mono-tabular text-zinc-500 dark:text-zinc-400">
                 {formatTimeClock(deletedAt)}
               </span>
             ) : null}
           </div>
         ) : !hasResult ? (
-          <div className="text-xs text-zinc-500">Process image to generate output file.</div>
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">
+            Process image to generate output file.
+          </div>
         ) : remainingMs !== null ? (
           <div>
             <div className="flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-700">
-                <Clock className="h-3.5 w-3.5 text-zinc-500" />
+              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
+                <Clock className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
                 <span>Time remaining</span>
               </span>
               <span
                 className={`font-doto text-base font-bold ${
-                  accent === 'amber' ? 'text-amber-700' : 'text-[#D71921]'
+                  accent === 'amber'
+                    ? 'text-amber-700 dark:text-amber-400'
+                    : 'text-[#D71921] dark:text-[#ff4d55]'
                 }`}
               >
                 {formatCountdown(remainingMs)}
               </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-900">
               <div
                 className={`h-full transition-[width] duration-200 ${
                   accent === 'amber' ? 'bg-amber-500' : 'bg-[#D71921]'
@@ -1788,7 +1938,7 @@ function RetentionTimerCard({
             </div>
           </div>
         ) : (
-          <div className="text-xs font-medium text-zinc-700">
+          <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
             Waiting for download to start countdown
           </div>
         )}

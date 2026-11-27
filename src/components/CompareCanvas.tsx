@@ -50,7 +50,7 @@ export function CompareCanvas({
     return (
       <div
         ref={containerRef}
-        className="relative h-[440px] w-full select-none overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard"
+        className="relative h-[440px] w-full select-none overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard dark:border-zinc-800"
         onPointerDown={(e) => {
           draggingRef.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -67,7 +67,6 @@ export function CompareCanvas({
           draggingRef.current = false;
         }}
       >
-        {/* Result layer */}
         <img
           src={result.previewUrl!}
           alt={`Processed result ${result.downloadFilename}`}
@@ -77,7 +76,6 @@ export function CompareCanvas({
           draggable={false}
         />
 
-        {/* Original layer */}
         <div
           className="absolute inset-0 overflow-hidden"
           style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
@@ -92,17 +90,16 @@ export function CompareCanvas({
           />
         </div>
 
-        {/* Split handle */}
         <div
-          className="pointer-events-none absolute inset-y-0 w-0.5 bg-zinc-950"
+          className="pointer-events-none absolute inset-y-0 w-0.5 bg-zinc-950 dark:bg-white"
           style={{ left: `${splitPercent}%` }}
         >
-          <div className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-900 shadow-md">
+          <div className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-900 shadow-md dark:border-zinc-700 dark:bg-zinc-900 dark:text-white">
             <MoveHorizontal className="h-4 w-4" />
           </div>
         </div>
 
-        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-zinc-950/85 px-2.5 py-1 font-mono-tabular text-xs font-medium text-white">
+        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-zinc-950/90 px-2.5 py-1 font-mono-tabular text-xs font-medium text-white dark:bg-zinc-900/95">
           Original · {upload.width}×{upload.height} · {formatBytes(upload.sizeBytes)}
         </div>
         <div className="pointer-events-none absolute top-3 right-3 rounded-md bg-[#D71921]/95 px-2.5 py-1 font-mono-tabular text-xs font-medium text-white">
@@ -110,8 +107,8 @@ export function CompareCanvas({
         </div>
 
         {isProcessing && (
-          <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
-            <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+          <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px] dark:bg-black/75">
+            <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
               <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
               <span>Rendering studio output...</span>
             </div>
@@ -123,9 +120,9 @@ export function CompareCanvas({
 
   if (mode === 'result') {
     return (
-      <div className="relative flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-zinc-200 bg-white/95 px-4 py-2.5 text-xs text-zinc-600">
-          <span className="font-semibold text-zinc-950">Processed Output</span>
+      <div className="relative flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard dark:border-zinc-800">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white/95 px-4 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-400">
+          <span className="font-semibold text-zinc-950 dark:text-white">Processed Output</span>
           {result && !result.deleted ? (
             <span className="font-mono-tabular">
               {result.width} × {result.height} px · {result.format.toUpperCase()} · {formatBytes(result.sizeBytes)}
@@ -158,8 +155,8 @@ export function CompareCanvas({
           )}
 
           {isProcessing && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
-              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px] dark:bg-black/75">
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
                 <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
                 <span>Rendering studio output...</span>
               </div>
@@ -178,10 +175,10 @@ export function CompareCanvas({
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       {/* Original Upload Pane */}
-      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs">
-          <span className="font-semibold text-zinc-950">Uploaded Original</span>
-          <span className="font-mono-tabular text-zinc-600">
+      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard dark:border-zinc-800">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+          <span className="font-semibold text-zinc-950 dark:text-white">Uploaded Original</span>
+          <span className="font-mono-tabular text-zinc-600 dark:text-zinc-400">
             {upload.width} × {upload.height} · {formatBytes(upload.sizeBytes)}
           </span>
         </div>
@@ -212,20 +209,22 @@ export function CompareCanvas({
       </div>
 
       {/* Processed Result Pane */}
-      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs">
-          <span className="font-semibold text-zinc-950">
+      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard dark:border-zinc-800">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+          <span className="font-semibold text-zinc-950 dark:text-white">
             {isUpscaled ? 'Upscaled Result' : 'Compressed Result'}
           </span>
           {result && !result.deleted ? (
-            <span className="font-mono-tabular text-zinc-700">
+            <span className="font-mono-tabular text-zinc-700 dark:text-zinc-300">
               {result.width} × {result.height} · {formatBytes(result.sizeBytes)}
               {deltaPct !== null && deltaPct > 0 ? (
-                <span className="ml-1.5 font-semibold text-emerald-700">(-{deltaPct}%)</span>
+                <span className="ml-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                  (-{deltaPct}%)
+                </span>
               ) : null}
             </span>
           ) : (
-            <span className="text-zinc-500">Pending</span>
+            <span className="text-zinc-500 dark:text-zinc-400">Pending</span>
           )}
         </div>
         <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
@@ -245,7 +244,7 @@ export function CompareCanvas({
                   ? 'Automatically deleted 5 minutes after download.'
                   : result?.deleted
                     ? 'Removed from temporary vault.'
-                    : 'Click Apply Changes to generate output.'
+                    : 'Click Apply Studio Changes to generate output.'
               }
               showUploadButton={false}
               onUploadNewClick={onUploadNewClick}
@@ -253,8 +252,8 @@ export function CompareCanvas({
           )}
 
           {isProcessing && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
-              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px] dark:bg-black/75">
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100">
                 <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
                 <span>Processing image...</span>
               </div>
@@ -275,16 +274,16 @@ interface ExpiredFrameProps {
 
 function ExpiredFrame({ title, subtitle, showUploadButton, onUploadNewClick }: ExpiredFrameProps) {
   return (
-    <div className="flex max-w-xs flex-col items-center rounded-xl border border-zinc-200 bg-white/95 px-6 py-6 text-center shadow-xs">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600">
+    <div className="flex max-w-xs flex-col items-center rounded-xl border border-zinc-200 bg-white/95 px-6 py-6 text-center shadow-xs dark:border-zinc-800 dark:bg-zinc-950/95">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
         {title.toLowerCase().includes('deleted') ? (
           <Trash2 className="h-5 w-5" />
         ) : (
           <ImageOff className="h-5 w-5" />
         )}
       </div>
-      <p className="text-sm font-semibold text-zinc-950">{title}</p>
-      <p className="mt-1 text-xs leading-relaxed text-zinc-600">{subtitle}</p>
+      <p className="text-sm font-semibold text-zinc-950 dark:text-white">{title}</p>
+      <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{subtitle}</p>
       {showUploadButton && (
         <button
           type="button"
