@@ -1,5 +1,6 @@
 export type OutputFormat = 'webp' | 'jpeg' | 'png' | 'avif';
 export type ResizeFit = 'inside' | 'cover' | 'fill';
+export type RotationDegrees = 0 | 90 | 180 | 270;
 
 export interface UploadRecord {
   id: string;
@@ -30,6 +31,8 @@ export interface ResultRecord {
   height: number;
   quality: number;
   fit: ResizeFit;
+  sharpen: number;
+  rotation: RotationDegrees;
   createdAt: number;
   abandonedAt: number;
   downloadedAt: number | null;

@@ -50,7 +50,7 @@ export function CompareCanvas({
     return (
       <div
         ref={containerRef}
-        className="relative h-[420px] w-full select-none overflow-hidden rounded-xl border border-slate-200 bg-checkerboard"
+        className="relative h-[440px] w-full select-none overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard"
         onPointerDown={(e) => {
           draggingRef.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -67,17 +67,17 @@ export function CompareCanvas({
           draggingRef.current = false;
         }}
       >
-        {/* Result layer (right / base) */}
+        {/* Result layer */}
         <img
           src={result.previewUrl!}
-          alt={`Compressed result ${result.downloadFilename}`}
+          alt={`Processed result ${result.downloadFilename}`}
           referrerPolicy="no-referrer"
           onError={() => setResImgError(true)}
           className="h-full w-full object-contain p-4"
           draggable={false}
         />
 
-        {/* Original layer (left / clipped) */}
+        {/* Original layer */}
         <div
           className="absolute inset-0 overflow-hidden"
           style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
@@ -94,26 +94,26 @@ export function CompareCanvas({
 
         {/* Split handle */}
         <div
-          className="pointer-events-none absolute inset-y-0 w-0.5 bg-slate-900/80 shadow-sm"
+          className="pointer-events-none absolute inset-y-0 w-0.5 bg-zinc-950"
           style={{ left: `${splitPercent}%` }}
         >
-          <div className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-800 shadow-md">
+          <div className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-300 bg-white text-zinc-900 shadow-md">
             <MoveHorizontal className="h-4 w-4" />
           </div>
         </div>
 
-        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white">
-          Original · {formatBytes(upload.sizeBytes)}
+        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-zinc-950/85 px-2.5 py-1 font-mono-tabular text-xs font-medium text-white">
+          Original · {upload.width}×{upload.height} · {formatBytes(upload.sizeBytes)}
         </div>
-        <div className="pointer-events-none absolute top-3 right-3 rounded-md bg-blue-600/90 px-2.5 py-1 text-xs font-medium text-white">
-          {result.format.toUpperCase()} · {formatBytes(result.sizeBytes)}
+        <div className="pointer-events-none absolute top-3 right-3 rounded-md bg-[#D71921]/95 px-2.5 py-1 font-mono-tabular text-xs font-medium text-white">
+          {result.format.toUpperCase()} · {result.width}×{result.height} · {formatBytes(result.sizeBytes)}
         </div>
 
         {isProcessing && (
-          <div className="absolute inset-0 flex items-center justify-center bg-white/70 backdrop-blur-[1px]">
-            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
-              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-              <span>Compressing & resizing...</span>
+          <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
+            <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+              <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
+              <span>Rendering studio output...</span>
             </div>
           </div>
         )}
@@ -123,9 +123,9 @@ export function CompareCanvas({
 
   if (mode === 'result') {
     return (
-      <div className="relative flex h-[420px] w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-2.5 text-xs text-slate-600">
-          <span className="font-medium text-slate-900">Processed Output</span>
+      <div className="relative flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white/95 px-4 py-2.5 text-xs text-zinc-600">
+          <span className="font-semibold text-zinc-950">Processed Output</span>
           {result && !result.deleted ? (
             <span className="font-mono-tabular">
               {result.width} × {result.height} px · {result.format.toUpperCase()} · {formatBytes(result.sizeBytes)}
@@ -146,11 +146,11 @@ export function CompareCanvas({
             />
           ) : (
             <ExpiredFrame
-              title={result?.deleted ? 'Processed result deleted' : 'Ready to compress'}
+              title={result?.deleted ? 'Processed result deleted' : 'Ready to process'}
               subtitle={
                 result?.deleted
                   ? 'This result expired automatically 5 minutes after download.'
-                  : 'Adjust settings and apply compression to preview the result.'
+                  : 'Adjust settings and apply changes to preview the result.'
               }
               showUploadButton={upload.deleted && (!result || result.deleted)}
               onUploadNewClick={onUploadNewClick}
@@ -158,10 +158,10 @@ export function CompareCanvas({
           )}
 
           {isProcessing && (
-            <div className="absolute inset-0 flex items-center justify-center bg-white/70 backdrop-blur-[1px]">
-              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
-                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-                <span>Compressing & resizing...</span>
+            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+                <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
+                <span>Rendering studio output...</span>
               </div>
             </div>
           )}
@@ -170,16 +170,18 @@ export function CompareCanvas({
     );
   }
 
-  // Default: Side-by-Side view
-  const savings = result && !result.deleted ? calcSavingsPercent(upload.sizeBytes, result.sizeBytes) : null;
+  const deltaPct = result && !result.deleted ? calcSavingsPercent(upload.sizeBytes, result.sizeBytes) : null;
+  const isUpscaled = Boolean(
+    result && !result.deleted && (result.width > upload.width || result.height > upload.height)
+  );
 
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       {/* Original Upload Pane */}
-      <div className="flex h-[380px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
-          <span className="font-semibold text-slate-900">Uploaded Original</span>
-          <span className="font-mono-tabular text-slate-600">
+      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-zinc-950">Uploaded Original</span>
+          <span className="font-mono-tabular text-zinc-600">
             {upload.width} × {upload.height} · {formatBytes(upload.sizeBytes)}
           </span>
         </div>
@@ -210,18 +212,20 @@ export function CompareCanvas({
       </div>
 
       {/* Processed Result Pane */}
-      <div className="flex h-[380px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
-          <span className="font-semibold text-slate-900">Compressed Result</span>
+      <div className="flex h-[390px] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-zinc-950">
+            {isUpscaled ? 'Upscaled Result' : 'Compressed Result'}
+          </span>
           {result && !result.deleted ? (
-            <span className="font-mono-tabular text-slate-700">
+            <span className="font-mono-tabular text-zinc-700">
               {result.width} × {result.height} · {formatBytes(result.sizeBytes)}
-              {savings !== null && savings > 0 ? (
-                <span className="ml-1.5 font-semibold text-emerald-700">(-{savings}%)</span>
+              {deltaPct !== null && deltaPct > 0 ? (
+                <span className="ml-1.5 font-semibold text-emerald-700">(-{deltaPct}%)</span>
               ) : null}
             </span>
           ) : (
-            <span className="text-slate-500">Pending</span>
+            <span className="text-zinc-500">Pending</span>
           )}
         </div>
         <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
@@ -241,7 +245,7 @@ export function CompareCanvas({
                   ? 'Automatically deleted 5 minutes after download.'
                   : result?.deleted
                     ? 'Removed from temporary vault.'
-                    : 'Click Apply Compress & Resize to generate output.'
+                    : 'Click Apply Changes to generate output.'
               }
               showUploadButton={false}
               onUploadNewClick={onUploadNewClick}
@@ -250,8 +254,8 @@ export function CompareCanvas({
 
           {isProcessing && (
             <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
-              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
-                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-900 shadow-xs">
+                <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />
                 <span>Processing image...</span>
               </div>
             </div>
@@ -271,21 +275,21 @@ interface ExpiredFrameProps {
 
 function ExpiredFrame({ title, subtitle, showUploadButton, onUploadNewClick }: ExpiredFrameProps) {
   return (
-    <div className="flex max-w-xs flex-col items-center rounded-xl border border-slate-200 bg-white/95 px-6 py-6 text-center shadow-xs">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+    <div className="flex max-w-xs flex-col items-center rounded-xl border border-zinc-200 bg-white/95 px-6 py-6 text-center shadow-xs">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600">
         {title.toLowerCase().includes('deleted') ? (
           <Trash2 className="h-5 w-5" />
         ) : (
           <ImageOff className="h-5 w-5" />
         )}
       </div>
-      <p className="text-sm font-semibold text-slate-900">{title}</p>
-      <p className="mt-1 text-xs leading-relaxed text-slate-600">{subtitle}</p>
+      <p className="text-sm font-semibold text-zinc-950">{title}</p>
+      <p className="mt-1 text-xs leading-relaxed text-zinc-600">{subtitle}</p>
       {showUploadButton && (
         <button
           type="button"
           onClick={onUploadNewClick}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#D71921] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#b8141b] whitespace-nowrap shrink-0"
         >
           <Upload className="h-3.5 w-3.5" />
           <span>Upload New Picture</span>

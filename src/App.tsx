@@ -3,11 +3,16 @@ import {
   AlertCircle,
   Check,
   Clock,
+  Copy,
   Download,
+  FlipHorizontal2,
+  FlipVertical2,
   ImagePlus,
   Link2,
   Loader2,
-  SlidersHorizontal,
+  RotateCcw,
+  RotateCw,
+  Sparkles,
   Trash2,
   Unlink2,
   Upload,
@@ -19,12 +24,14 @@ import type {
   ResizeFit,
   ResultItem,
   ResultRecord,
+  RotationDegrees,
   UploadItem,
   UploadRecord,
 } from './types.ts';
 import { calcSavingsPercent, formatBytes, formatCountdown, formatTimeClock } from './utils/format.ts';
 import {
   inspectImageFile,
+  MAX_OUTPUT_DIMENSION,
   processImageBlob,
   supportsAvifEncoding,
 } from './utils/imageProcessor.ts';
@@ -40,6 +47,10 @@ import {
   UPLOAD_DELETE_AFTER_DOWNLOAD_MS,
 } from './utils/vaultDb.ts';
 
+type ControlTab = 'dimensions' | 'transform' | 'export';
+type ScaleMode = 'resize' | 'upscale';
+type CompressionMode = 'quality' | 'target-kb';
+
 const FORMAT_OPTIONS: { value: OutputFormat; label: string }[] = [
   { value: 'webp', label: 'WebP' },
   { value: 'jpeg', label: 'JPEG' },
@@ -52,6 +63,8 @@ const FIT_OPTIONS: { value: ResizeFit; label: string }[] = [
   { value: 'cover', label: 'Crop to Fill' },
   { value: 'fill', label: 'Stretch Exact' },
 ];
+
+const UPSCALE_MULTIPLIERS = [1.5, 2, 3, 4] as const;
 
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -68,18 +81,38 @@ export default function App() {
   const [isUploading, setIsUploading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
-  // Studio controls
+  // Studio tabs & view
   const [previewMode, setPreviewMode] = useState<PreviewMode>('side-by-side');
+  const [controlTab, setControlTab] = useState<ControlTab>('dimensions');
+  const [scaleMode, setScaleMode] = useState<ScaleMode>('resize');
+
+  // Dimensions & Upscaling
   const [targetWidth, setTargetWidth] = useState<string>('');
   const [targetHeight, setTargetHeight] = useState<string>('');
   const [lockAspect, setLockAspect] = useState(true);
   const [fitMode, setFitMode] = useState<ResizeFit>('inside');
   const [withoutEnlargement, setWithoutEnlargement] = useState(true);
+  const [upscaleFactor, setUpscaleFactor] = useState<number>(2);
+  const [sharpen, setSharpen] = useState<number>(0);
+
+  // Transform & Tone
+  const [rotation, setRotation] = useState<RotationDegrees>(0);
+  const [flipH, setFlipH] = useState(false);
+  const [flipV, setFlipV] = useState(false);
+  const [brightness, setBrightness] = useState(100);
+  const [contrast, setContrast] = useState(100);
+  const [saturation, setSaturation] = useState(100);
+  const [grayscale, setGrayscale] = useState(false);
+
+  // Compression & Export
   const [outputFormat, setOutputFormat] = useState<OutputFormat>('webp');
+  const [compressionMode, setCompressionMode] = useState<CompressionMode>('quality');
   const [quality, setQuality] = useState(82);
+  const [targetMaxKb, setTargetMaxKb] = useState<string>('250');
 
   const getOrCreateObjectUrl = useCallback((key: string, blob: Blob | null, deleted: boolean): string | null => {
     const existing = objectUrlsRef.current.get(key);
@@ -98,7 +131,6 @@ export default function App() {
 
   const syncStateFromRecords = useCallback(
     (nextUploads: UploadRecord[], nextResults: ResultRecord[]) => {
-      // Revoke ObjectURLs for any deleted or removed entries immediately
       for (const u of nextUploads) {
         if (u.deleted || !u.blob) {
           const url = objectUrlsRef.current.get(`upload:${u.id}`);
@@ -123,7 +155,7 @@ export default function App() {
     []
   );
 
-  // Initial load from IndexedDB vault (immediately wipes anything expired while tab was closed)
+  // Load persisted ephemeral vault on mount
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -156,7 +188,6 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Re-check expirations when timer hits 0 or when tab regains visibility
   const hasExpiredPending = useMemo(() => {
     const uExpired = uploadRecords.some(
       (u) => !u.deleted && ((u.deleteAt !== null && nowMs >= u.deleteAt) || nowMs >= u.abandonedAt)
@@ -218,41 +249,125 @@ export default function App() {
     );
   }, [results, selectedUpload]);
 
-  const syncControlsToUpload = useCallback((upload: UploadItem | UploadRecord) => {
-    setTargetWidth(String(upload.width));
-    setTargetHeight(String(upload.height));
+  const orientedDimensions = useMemo(() => {
+    if (!selectedUpload) return { w: 0, h: 0 };
+    const swapped = rotation === 90 || rotation === 270;
+    return {
+      w: swapped ? selectedUpload.height : selectedUpload.width,
+      h: swapped ? selectedUpload.width : selectedUpload.height,
+    };
+  }, [selectedUpload, rotation]);
+
+  const resetStudioTransforms = useCallback((w: number, h: number) => {
+    setTargetWidth(String(w));
+    setTargetHeight(String(h));
+    setScaleMode('resize');
+    setWithoutEnlargement(true);
+    setSharpen(0);
+    setRotation(0);
+    setFlipH(false);
+    setFlipV(false);
+    setBrightness(100);
+    setContrast(100);
+    setSaturation(100);
+    setGrayscale(false);
   }, []);
+
+  const handleSelectScaleMode = (nextMode: ScaleMode) => {
+    setScaleMode(nextMode);
+    if (!selectedUpload) return;
+    if (nextMode === 'upscale') {
+      setWithoutEnlargement(false);
+      const nextW = Math.min(MAX_OUTPUT_DIMENSION, Math.round(orientedDimensions.w * upscaleFactor));
+      const nextH = Math.min(MAX_OUTPUT_DIMENSION, Math.round(orientedDimensions.h * upscaleFactor));
+      setTargetWidth(String(nextW));
+      setTargetHeight(String(nextH));
+      if (sharpen === 0) setSharpen(35);
+    } else {
+      setWithoutEnlargement(true);
+      setTargetWidth(String(orientedDimensions.w));
+      setTargetHeight(String(orientedDimensions.h));
+      setSharpen(0);
+    }
+  };
+
+  const applyUpscaleMultiplier = (factor: number) => {
+    setUpscaleFactor(factor);
+    setScaleMode('upscale');
+    setWithoutEnlargement(false);
+    if (sharpen === 0) setSharpen(35);
+    if (!selectedUpload) return;
+    const nextW = Math.min(MAX_OUTPUT_DIMENSION, Math.round(orientedDimensions.w * factor));
+    const nextH = Math.min(MAX_OUTPUT_DIMENSION, Math.round(orientedDimensions.h * factor));
+    setTargetWidth(String(nextW));
+    setTargetHeight(String(nextH));
+  };
 
   const runProcess = useCallback(
     async (
       uploadRec: UploadRecord,
-      opts: {
+      currentUploads: UploadRecord[],
+      currentResults: ResultRecord[],
+      overrideOpts?: {
         width: string;
         height: string;
-        format: OutputFormat;
-        quality: number;
-        fit: ResizeFit;
         withoutEnlargement: boolean;
+        sharpen: number;
+        rotation: RotationDegrees;
+        flipH: boolean;
+        flipV: boolean;
+        brightness: number;
+        contrast: number;
+        saturation: number;
+        grayscale: boolean;
       }
-    ) => {
+    ): Promise<ResultRecord[]> => {
       if (uploadRec.deleted || !uploadRec.blob) {
-        setErrorMessage('The uploaded picture has been automatically deleted. Please upload it again to process.');
-        return;
+        setErrorMessage('The uploaded picture has been automatically deleted. Please upload it again.');
+        return currentResults;
       }
 
       setIsProcessing(true);
       setErrorMessage(null);
       try {
-        const parsedW = opts.width.trim() === '' ? null : Number(opts.width);
-        const parsedH = opts.height.trim() === '' ? null : Number(opts.height);
+        const wStr = overrideOpts ? overrideOpts.width : targetWidth;
+        const hStr = overrideOpts ? overrideOpts.height : targetHeight;
+        const parsedW = wStr.trim() === '' ? null : Number(wStr);
+        const parsedH = hStr.trim() === '' ? null : Number(hStr);
+
+        const parsedTargetKb =
+          compressionMode === 'target-kb' && outputFormat !== 'png'
+            ? Math.max(10, Math.round(Number(targetMaxKb) || 250))
+            : null;
+
+        const effectiveNoEnlarge = overrideOpts
+          ? overrideOpts.withoutEnlargement
+          : scaleMode === 'upscale'
+            ? false
+            : withoutEnlargement;
 
         const processed = await processImageBlob(uploadRec.blob, uploadRec.originalName, {
-          width: parsedW !== null && Number.isFinite(parsedW) ? Math.min(8000, Math.max(16, parsedW)) : null,
-          height: parsedH !== null && Number.isFinite(parsedH) ? Math.min(8000, Math.max(16, parsedH)) : null,
-          format: opts.format,
-          quality: opts.quality,
-          fit: opts.fit,
-          withoutEnlargement: opts.withoutEnlargement,
+          width:
+            parsedW !== null && Number.isFinite(parsedW)
+              ? Math.min(MAX_OUTPUT_DIMENSION, Math.max(16, parsedW))
+              : null,
+          height:
+            parsedH !== null && Number.isFinite(parsedH)
+              ? Math.min(MAX_OUTPUT_DIMENSION, Math.max(16, parsedH))
+              : null,
+          format: outputFormat,
+          quality,
+          targetMaxKb: parsedTargetKb,
+          fit: fitMode,
+          withoutEnlargement: effectiveNoEnlarge,
+          sharpen: overrideOpts ? overrideOpts.sharpen : sharpen,
+          rotation: overrideOpts ? overrideOpts.rotation : rotation,
+          flipH: overrideOpts ? overrideOpts.flipH : flipH,
+          flipV: overrideOpts ? overrideOpts.flipV : flipV,
+          brightness: overrideOpts ? overrideOpts.brightness : brightness,
+          contrast: overrideOpts ? overrideOpts.contrast : contrast,
+          saturation: overrideOpts ? overrideOpts.saturation : saturation,
+          grayscale: overrideOpts ? overrideOpts.grayscale : grayscale,
         });
 
         const now = Date.now();
@@ -265,8 +380,10 @@ export default function App() {
           sizeBytes: processed.sizeBytes,
           width: processed.width,
           height: processed.height,
-          quality: opts.quality,
-          fit: opts.fit,
+          quality: processed.effectiveQuality,
+          fit: fitMode,
+          sharpen: overrideOpts ? overrideOpts.sharpen : sharpen,
+          rotation: overrideOpts ? overrideOpts.rotation : rotation,
           createdAt: now,
           abandonedAt: now + ABANDONED_TTL_MS,
           downloadedAt: null,
@@ -278,9 +395,8 @@ export default function App() {
           blob: processed.blob,
         };
 
-        // Remove any previous un-downloaded draft results for this upload
         const updatedResults: ResultRecord[] = [newResult];
-        for (const existing of resultRecords) {
+        for (const existing of currentResults) {
           if (existing.uploadId === uploadRec.id && !existing.deleted && existing.downloadedAt === null) {
             const url = objectUrlsRef.current.get(`result:${existing.id}`);
             if (url) {
@@ -294,85 +410,98 @@ export default function App() {
         }
 
         await saveResultRecord(newResult);
-        syncStateFromRecords(uploadRecords, updatedResults);
+        syncStateFromRecords(currentUploads, updatedResults);
+        return updatedResults;
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to compress or resize image.');
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to process image.');
+        return currentResults;
       } finally {
         setIsProcessing(false);
       }
     },
-    [resultRecords, uploadRecords, syncStateFromRecords]
+    [
+      targetWidth,
+      targetHeight,
+      compressionMode,
+      outputFormat,
+      targetMaxKb,
+      scaleMode,
+      withoutEnlargement,
+      quality,
+      fitMode,
+      sharpen,
+      rotation,
+      flipH,
+      flipV,
+      brightness,
+      contrast,
+      saturation,
+      grayscale,
+      syncStateFromRecords,
+    ]
   );
 
-  const handleUploadFile = useCallback(
-    async (file: File) => {
+  const handleUploadFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const fileArray = Array.from(files);
+      if (fileArray.length === 0) return;
+
       setErrorMessage(null);
       setNoticeMessage(null);
       setIsUploading(true);
 
+      let workingUploads = [...uploadRecords];
+      let workingResults = [...resultRecords];
+      let lastAddedUpload: UploadRecord | null = null;
+
       try {
-        const meta = await inspectImageFile(file);
-        const now = Date.now();
-        const newUpload: UploadRecord = {
-          id: crypto.randomUUID(),
-          originalName: meta.originalName,
-          format: meta.format,
-          mimeType: meta.mimeType,
-          sizeBytes: meta.sizeBytes,
-          width: meta.width,
-          height: meta.height,
-          uploadedAt: now,
-          abandonedAt: now + ABANDONED_TTL_MS,
-          downloadTriggeredAt: null,
-          deleteAt: null,
-          deleted: false,
-          deletedAt: null,
-          deletionReason: null,
-          blob: file,
-        };
+        for (const file of fileArray) {
+          const meta = await inspectImageFile(file);
+          const now = Date.now();
+          const newUpload: UploadRecord = {
+            id: crypto.randomUUID(),
+            originalName: meta.originalName,
+            format: meta.format,
+            mimeType: meta.mimeType,
+            sizeBytes: meta.sizeBytes,
+            width: meta.width,
+            height: meta.height,
+            uploadedAt: now,
+            abandonedAt: now + ABANDONED_TTL_MS,
+            downloadTriggeredAt: null,
+            deleteAt: null,
+            deleted: false,
+            deletedAt: null,
+            deletionReason: null,
+            blob: file,
+          };
 
-        await saveUploadRecord(newUpload);
-        const nextUploads = [newUpload, ...uploadRecords];
-        setSelectedUploadId(newUpload.id);
-        syncControlsToUpload(newUpload);
-        syncStateFromRecords(nextUploads, resultRecords);
+          await saveUploadRecord(newUpload);
+          workingUploads = [newUpload, ...workingUploads];
+          lastAddedUpload = newUpload;
 
-        // Immediately generate initial compressed preview
-        setIsProcessing(true);
-        const processed = await processImageBlob(file, newUpload.originalName, {
-          width: newUpload.width,
-          height: newUpload.height,
-          format: outputFormat,
-          quality,
-          fit: fitMode,
-          withoutEnlargement,
-        });
+          workingResults = await runProcess(newUpload, workingUploads, workingResults, {
+            width: String(newUpload.width),
+            height: String(newUpload.height),
+            withoutEnlargement: true,
+            sharpen: 0,
+            rotation: 0,
+            flipH: false,
+            flipV: false,
+            brightness: 100,
+            contrast: 100,
+            saturation: 100,
+            grayscale: false,
+          });
+        }
 
-        const processedAt = Date.now();
-        const newResult: ResultRecord = {
-          id: crypto.randomUUID(),
-          uploadId: newUpload.id,
-          downloadFilename: processed.downloadFilename,
-          format: processed.format,
-          mimeType: processed.mimeType,
-          sizeBytes: processed.sizeBytes,
-          width: processed.width,
-          height: processed.height,
-          quality,
-          fit: fitMode,
-          createdAt: processedAt,
-          abandonedAt: processedAt + ABANDONED_TTL_MS,
-          downloadedAt: null,
-          downloadCount: 0,
-          deleteAt: null,
-          deleted: false,
-          deletedAt: null,
-          deletionReason: null,
-          blob: processed.blob,
-        };
-
-        await saveResultRecord(newResult);
-        syncStateFromRecords(nextUploads, [newResult, ...resultRecords]);
+        if (lastAddedUpload) {
+          setSelectedUploadId(lastAddedUpload.id);
+          resetStudioTransforms(lastAddedUpload.width, lastAddedUpload.height);
+        }
+        if (fileArray.length > 1) {
+          setNoticeMessage(`Uploaded and compressed ${fileArray.length} pictures into your session vault.`);
+        }
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Could not load image.');
       } finally {
@@ -380,32 +509,22 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [
-      uploadRecords,
-      resultRecords,
-      syncControlsToUpload,
-      syncStateFromRecords,
-      outputFormat,
-      quality,
-      fitMode,
-      withoutEnlargement,
-    ]
+    [uploadRecords, resultRecords, runProcess, resetStudioTransforms]
   );
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) {
-      void handleUploadFile(file);
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      void handleUploadFiles(files);
     }
+    e.target.value = '';
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      void handleUploadFile(file);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleUploadFiles(e.dataTransfer.files);
     }
   };
 
@@ -413,8 +532,8 @@ export default function App() {
     setTargetWidth(val);
     if (!lockAspect || !selectedUpload) return;
     const parsed = Number(val);
-    if (Number.isFinite(parsed) && parsed > 0 && selectedUpload.width > 0) {
-      const scaledHeight = Math.max(1, Math.round((parsed / selectedUpload.width) * selectedUpload.height));
+    if (Number.isFinite(parsed) && parsed > 0 && orientedDimensions.w > 0) {
+      const scaledHeight = Math.max(1, Math.round((parsed / orientedDimensions.w) * orientedDimensions.h));
       setTargetHeight(String(scaledHeight));
     } else if (val.trim() === '') {
       setTargetHeight('');
@@ -425,8 +544,8 @@ export default function App() {
     setTargetHeight(val);
     if (!lockAspect || !selectedUpload) return;
     const parsed = Number(val);
-    if (Number.isFinite(parsed) && parsed > 0 && selectedUpload.height > 0) {
-      const scaledWidth = Math.max(1, Math.round((parsed / selectedUpload.height) * selectedUpload.width));
+    if (Number.isFinite(parsed) && parsed > 0 && orientedDimensions.h > 0) {
+      const scaledWidth = Math.max(1, Math.round((parsed / orientedDimensions.h) * orientedDimensions.w));
       setTargetWidth(String(scaledWidth));
     } else if (val.trim() === '') {
       setTargetWidth('');
@@ -435,34 +554,52 @@ export default function App() {
 
   const applyPresetWidth = (presetW: number | '50%' | 'original') => {
     if (!selectedUpload) return;
+    setScaleMode('resize');
+    setWithoutEnlargement(true);
     if (presetW === 'original') {
-      setTargetWidth(String(selectedUpload.width));
-      setTargetHeight(String(selectedUpload.height));
+      setTargetWidth(String(orientedDimensions.w));
+      setTargetHeight(String(orientedDimensions.h));
       return;
     }
     const nextW =
       presetW === '50%'
-        ? Math.max(16, Math.round(selectedUpload.width * 0.5))
-        : Math.min(presetW, withoutEnlargement ? selectedUpload.width : presetW);
+        ? Math.max(16, Math.round(orientedDimensions.w * 0.5))
+        : Math.min(presetW, orientedDimensions.w);
 
     setTargetWidth(String(nextW));
-    if (lockAspect && selectedUpload.width > 0) {
-      setTargetHeight(String(Math.max(16, Math.round((nextW / selectedUpload.width) * selectedUpload.height))));
+    if (lockAspect && orientedDimensions.w > 0) {
+      setTargetHeight(
+        String(Math.max(16, Math.round((nextW / orientedDimensions.w) * orientedDimensions.h)))
+      );
     }
+  };
+
+  const handleRotate = (delta: 90 | -90) => {
+    const nextRot = (((rotation + delta) % 360) + 360) % 360 as RotationDegrees;
+    setRotation(nextRot);
+    // Swap current width/height inputs so preview matches orientation
+    const prevW = targetWidth;
+    const prevH = targetHeight;
+    setTargetWidth(prevH);
+    setTargetHeight(prevW);
   };
 
   const handleApplyProcess = () => {
     if (!selectedUpload || selectedUpload.deleted) return;
     const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
     if (!uploadRec) return;
-    void runProcess(uploadRec, {
-      width: targetWidth,
-      height: targetHeight,
-      format: outputFormat,
-      quality,
-      fit: fitMode,
-      withoutEnlargement,
-    });
+    void runProcess(uploadRec, uploadRecords, resultRecords);
+  };
+
+  const triggerBrowserDownload = (blob: Blob, filename: string) => {
+    const blobUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = blobUrl;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
   };
 
   const handleDownloadResult = async (resultItem: ResultItem) => {
@@ -475,18 +612,9 @@ export default function App() {
     setIsDownloading(true);
     setErrorMessage(null);
     try {
-      const blobUrl = URL.createObjectURL(resultRec.blob);
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = resultRec.downloadFilename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
-
+      triggerBrowserDownload(resultRec.blob, resultRec.downloadFilename);
       const now = Date.now();
 
-      // Arm 5-minute deletion timer for the downloaded result
       const updatedResult: ResultRecord = {
         ...resultRec,
         downloadCount: resultRec.downloadCount + 1,
@@ -495,7 +623,6 @@ export default function App() {
       };
       await saveResultRecord(updatedResult);
 
-      // Arm 3-minute deletion timer for the source uploaded picture
       const linkedUpload = uploadRecords.find((u) => u.id === resultRec.uploadId);
       let nextUploads = uploadRecords;
       if (linkedUpload && !linkedUpload.deleted && linkedUpload.deleteAt === null) {
@@ -512,12 +639,89 @@ export default function App() {
       syncStateFromRecords(nextUploads, nextResults);
 
       setNoticeMessage(
-        `Downloaded ${resultRec.downloadFilename}. Uploaded original will delete in 3 minutes and this result will delete in 5 minutes.`
+        `Downloaded ${resultRec.downloadFilename}. Uploaded original deletes in 3:00 and result deletes in 5:00.`
       );
     } catch {
       setErrorMessage('Download failed. Please try again.');
     } finally {
       setIsDownloading(false);
+    }
+  };
+
+  const handleDownloadAllReady = async () => {
+    const readyResults = resultRecords.filter((r) => !r.deleted && r.blob);
+    if (readyResults.length === 0) return;
+
+    setIsDownloading(true);
+    setErrorMessage(null);
+    try {
+      const now = Date.now();
+      const resultUpdates = new Map<string, ResultRecord>();
+      const uploadUpdates = new Map<string, UploadRecord>();
+
+      for (const r of readyResults) {
+        if (!r.blob) continue;
+        triggerBrowserDownload(r.blob, r.downloadFilename);
+
+        const updatedRes: ResultRecord = {
+          ...r,
+          downloadCount: r.downloadCount + 1,
+          downloadedAt: r.downloadedAt ?? now,
+          deleteAt: r.deleteAt ?? now + RESULT_DELETE_AFTER_DOWNLOAD_MS,
+        };
+        await saveResultRecord(updatedRes);
+        resultUpdates.set(updatedRes.id, updatedRes);
+
+        const linkedUpload = uploadRecords.find((u) => u.id === r.uploadId);
+        if (linkedUpload && !linkedUpload.deleted && linkedUpload.deleteAt === null) {
+          const updatedUp: UploadRecord = {
+            ...linkedUpload,
+            downloadTriggeredAt: now,
+            deleteAt: now + UPLOAD_DELETE_AFTER_DOWNLOAD_MS,
+          };
+          await saveUploadRecord(updatedUp);
+          uploadUpdates.set(updatedUp.id, updatedUp);
+        }
+      }
+
+      const nextUploads = uploadRecords.map((u) => uploadUpdates.get(u.id) ?? u);
+      const nextResults = resultRecords.map((r) => resultUpdates.get(r.id) ?? r);
+      syncStateFromRecords(nextUploads, nextResults);
+
+      setNoticeMessage(
+        `Downloaded ${readyResults.length} results. 3:00 source & 5:00 result deletion timers started.`
+      );
+    } catch {
+      setErrorMessage('Batch download failed.');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  const handleCopyResult = async () => {
+    if (!activeResult) return;
+    const rec = resultRecords.find((r) => r.id === activeResult.id);
+    if (!rec || rec.deleted || !rec.blob) return;
+
+    try {
+      // Clipboard API reliably accepts image/png; convert via canvas if needed
+      let pngBlob = rec.blob;
+      if (rec.blob.type !== 'image/png') {
+        const bitmap = await createImageBitmap(rec.blob);
+        const c = document.createElement('canvas');
+        c.width = bitmap.width;
+        c.height = bitmap.height;
+        const ctx = c.getContext('2d');
+        ctx?.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const converted = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/png'));
+        if (converted) pngBlob = converted;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      setCopiedFeedback(true);
+      window.setTimeout(() => setCopiedFeedback(false), 1800);
+    } catch {
+      setErrorMessage('Clipboard image copy is blocked in this browser context. Use Download instead.');
     }
   };
 
@@ -580,7 +784,7 @@ export default function App() {
     const found = uploads.find((u) => u.id === uploadId);
     setSelectedUploadId(uploadId);
     if (found) {
-      syncControlsToUpload(found);
+      resetStudioTransforms(found.width, found.height);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -595,43 +799,44 @@ export default function App() {
       : null;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen flex-col bg-zinc-100 text-zinc-950">
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept="image/jpeg,image/png,image/webp,image/avif,image/gif,image/bmp"
         className="hidden"
         onChange={handleFileInputChange}
       />
 
       {/* Top Navigation Bar — 3-Zone Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
+      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-8 px-6 py-3.5">
           <a
             href="#workspace"
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="font-doto text-xl font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
           >
-            ClearFrame
+            CLEARFRAME
           </a>
 
-          <nav className="hidden items-center gap-7 text-sm font-medium text-slate-600 md:flex">
+          <nav className="hidden items-center gap-7 text-sm font-medium text-zinc-600 md:flex">
             <a
               href="#workspace"
-              className="transition-colors hover:text-slate-900 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Workspace
+              Studio
             </a>
             <a
               href="#vault"
-              className="transition-colors hover:text-slate-900 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
             >
               Retention Vault
             </a>
             <a
               href="#policy"
-              className="transition-colors hover:text-slate-900 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-zinc-950 hover:underline hover:underline-offset-4 whitespace-nowrap shrink-0"
             >
-              Deletion Policy
+              Purge Rules
             </a>
           </nav>
 
@@ -640,31 +845,31 @@ export default function App() {
               type="button"
               onClick={openFilePicker}
               disabled={isUploading}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 rounded-lg bg-zinc-950 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#D71921] disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               {isUploading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Upload className="h-3.5 w-3.5" />
               )}
-              <span>{isUploading ? 'Uploading...' : 'Upload Picture'}</span>
+              <span>{isUploading ? 'Loading...' : 'Upload Pictures'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main id="workspace" className="mx-auto max-w-[1280px] px-6 py-8">
+      <main id="workspace" className="mx-auto w-full max-w-[1280px] flex-1 px-6 py-8">
         {/* Feedback banners */}
         {errorMessage && (
-          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
             <div className="flex items-center gap-2.5">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#D71921]" />
               <span>{errorMessage}</span>
             </div>
             <button
               type="button"
               onClick={() => setErrorMessage(null)}
-              className="text-xs font-semibold text-red-700 hover:text-red-900 whitespace-nowrap shrink-0"
+              className="text-xs font-semibold text-red-800 hover:text-red-950 whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>
@@ -672,7 +877,7 @@ export default function App() {
         )}
 
         {noticeMessage && (
-          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-900">
             <div className="flex items-center gap-2.5">
               <Check className="h-4 w-4 shrink-0 text-emerald-700" />
               <span>{noticeMessage}</span>
@@ -680,23 +885,23 @@ export default function App() {
             <button
               type="button"
               onClick={() => setNoticeMessage(null)}
-              className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 whitespace-nowrap shrink-0"
+              className="text-xs font-semibold text-zinc-700 hover:text-zinc-950 whitespace-nowrap shrink-0"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Empty / Initial Upload Dropzone View */}
+        {/* Empty / Dropzone Hero */}
         {!selectedUpload ? (
           <section className="py-6">
-            <div className="max-w-2xl">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl [text-wrap:balance]">
-                Compress and resize pictures with timed automatic deletion
+            <div className="max-w-3xl">
+              <h1 className="font-doto text-3xl font-bold tracking-tight text-zinc-950 sm:text-5xl [text-wrap:balance]">
+                Compress, resize &amp; upscale images with automatic deletion
               </h1>
-              <p className="mt-3 text-base leading-relaxed text-slate-600">
-                Upload an image, dial in exact pixel dimensions and compression quality, and download the result.
-                Once downloaded, your uploaded picture automatically deletes after 3 minutes and the result deletes after 5 minutes.
+              <p className="mt-4 max-w-2xl text-base leading-relaxed text-zinc-600">
+                Drop one or multiple pictures to compress, resize, upscale with edge sharpening, or hit an exact KB target.
+                When you download a result, the uploaded original automatically deletes after 3 minutes and the result deletes after 5 minutes.
               </p>
             </div>
 
@@ -707,35 +912,35 @@ export default function App() {
               }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
-              className={`mt-8 flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-16 text-center transition-colors ${
+              className={`bg-dot-surface mt-8 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-16 text-center transition-colors ${
                 isDragging
-                  ? 'border-blue-600 bg-blue-50/60'
-                  : 'border-slate-300 bg-white hover:border-slate-400'
+                  ? 'border-[#D71921] bg-red-50/30'
+                  : 'border-zinc-300 hover:border-zinc-500'
               }`}
             >
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-900 shadow-xs">
                 {isUploading ? (
-                  <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+                  <Loader2 className="h-6 w-6 animate-spin text-[#D71921]" />
                 ) : (
                   <ImagePlus className="h-6 w-6" />
                 )}
               </div>
 
-              <h2 className="text-base font-semibold text-slate-900">
-                {isUploading ? 'Inspecting and compressing image...' : 'Drop your picture here to begin'}
+              <h2 className="font-doto text-lg font-bold text-zinc-950">
+                {isUploading ? 'Inspecting and optimizing...' : 'Drop pictures here to start'}
               </h2>
-              <p className="mt-1.5 text-sm text-slate-600">
-                JPEG · PNG · WebP · AVIF · GIF · BMP · Maximum 50 MB
+              <p className="mt-1.5 text-sm text-zinc-600">
+                JPEG · PNG · WebP · AVIF · GIF · BMP · Batch upload supported · Up to 50 MB each
               </p>
 
               <button
                 type="button"
                 onClick={openFilePicker}
                 disabled={isUploading}
-                className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[#D71921] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#b8141b] disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <Upload className="h-4 w-4" />
-                <span>Choose Picture</span>
+                <span>Select Pictures</span>
               </button>
             </div>
           </section>
@@ -744,12 +949,12 @@ export default function App() {
           <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
             {/* Left Stage: Preview & Live Countdown Strip */}
             <div className="space-y-4 lg:col-span-8">
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3">
                 <div className="min-w-0">
-                  <h1 className="truncate text-base font-semibold text-slate-900">
+                  <h1 className="truncate text-base font-semibold text-zinc-950">
                     {selectedUpload.originalName}
                   </h1>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600 font-mono-tabular">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono-tabular text-xs text-zinc-600">
                     <span>{selectedUpload.format.toUpperCase()}</span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -760,7 +965,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1">
                   {(
                     [
                       { id: 'side-by-side', label: 'Side by Side' },
@@ -774,8 +979,8 @@ export default function App() {
                       onClick={() => setPreviewMode(tab.id)}
                       className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         previewMode === tab.id
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-zinc-950 shadow-xs'
+                          : 'text-zinc-600 hover:text-zinc-950'
                       }`}
                     >
                       {tab.label}
@@ -816,7 +1021,7 @@ export default function App() {
                   deletedAt={activeResult?.deletedAt ?? null}
                   deletionReason={activeResult?.deletionReason ?? null}
                   nowMs={nowMs}
-                  accent="blue"
+                  accent="red"
                   hasResult={Boolean(activeResult)}
                   onDeleteNow={
                     activeResult ? () => void handleDeleteResultNow(activeResult.id) : undefined
@@ -825,231 +1030,581 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Control Rail: Resize & Compression Controls */}
-            <aside className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-4">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-3.5">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-4 w-4 text-slate-700" />
-                  <h2 className="text-sm font-semibold text-slate-900">Resize &amp; Compression</h2>
-                </div>
+            {/* Right Control Rail */}
+            <aside className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-4">
+              <div className="flex items-center justify-between border-b border-zinc-200 pb-3.5">
+                <h2 className="font-doto text-base font-bold text-zinc-950">Studio Controls</h2>
                 <button
                   type="button"
                   onClick={openFilePicker}
-                  className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap shrink-0"
+                  className="text-xs font-semibold text-[#D71921] hover:underline whitespace-nowrap shrink-0"
                 >
-                  Change Picture
+                  + Add Pictures
                 </button>
               </div>
 
-              {/* Resize Dimensions */}
-              <div className="mt-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-800">Dimensions (px)</label>
+              {/* Control Section Tabs */}
+              <div className="mt-3.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1">
+                {(
+                  [
+                    { id: 'dimensions', label: 'Scale / Size' },
+                    { id: 'transform', label: 'Edit / Tone' },
+                    { id: 'export', label: 'Compress' },
+                  ] as const
+                ).map((t) => (
                   <button
+                    key={t.id}
                     type="button"
-                    onClick={() => setLockAspect((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      lockAspect
-                        ? 'bg-slate-100 text-slate-900'
-                        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                    onClick={() => setControlTab(t.id)}
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      controlTab === t.id
+                        ? 'bg-white text-zinc-950 shadow-xs'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
-                    {lockAspect ? <Link2 className="h-3.5 w-3.5" /> : <Unlink2 className="h-3.5 w-3.5" />}
-                    <span>{lockAspect ? 'Aspect Locked' : 'Unlocked'}</span>
+                    {t.label}
                   </button>
-                </div>
+                ))}
+              </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="width-input" className="block text-[11px] font-medium text-slate-500">
-                      Width
-                    </label>
-                    <input
-                      id="width-input"
-                      type="number"
-                      min={16}
-                      max={8000}
-                      value={targetWidth}
-                      disabled={selectedUpload.deleted}
-                      onChange={(e) => handleWidthChange(e.target.value)}
-                      className="font-mono-tabular mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="height-input" className="block text-[11px] font-medium text-slate-500">
-                      Height
-                    </label>
-                    <input
-                      id="height-input"
-                      type="number"
-                      min={16}
-                      max={8000}
-                      value={targetHeight}
-                      disabled={selectedUpload.deleted}
-                      onChange={(e) => handleHeightChange(e.target.value)}
-                      className="font-mono-tabular mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
-                    />
-                  </div>
-                </div>
-
-                {/* Quick Presets */}
-                <div className="flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      { label: 'Original', val: 'original' },
-                      { label: '1920px', val: 1920 },
-                      { label: '1280px', val: 1280 },
-                      { label: '800px', val: 800 },
-                      { label: '50%', val: '50%' },
-                    ] as const
-                  ).map((preset) => (
+              {/* TAB 1: Resize & Upscale */}
+              {controlTab === 'dimensions' && (
+                <div className="mt-4 space-y-4">
+                  {/* Resize vs Upscale Toggle */}
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1">
                     <button
-                      key={preset.label}
                       type="button"
                       disabled={selectedUpload.deleted}
-                      onClick={() => applyPresetWidth(preset.val)}
-                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      onClick={() => handleSelectScaleMode('resize')}
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        scaleMode === 'resize'
+                          ? 'bg-zinc-950 text-white'
+                          : 'text-zinc-600 hover:text-zinc-950'
+                      }`}
                     >
-                      {preset.label}
+                      Resize
                     </button>
-                  ))}
-                </div>
+                    <button
+                      type="button"
+                      disabled={selectedUpload.deleted}
+                      onClick={() => handleSelectScaleMode('upscale')}
+                      className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                        scaleMode === 'upscale'
+                          ? 'bg-[#D71921] text-white'
+                          : 'text-zinc-600 hover:text-zinc-950'
+                      }`}
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>Upscale</span>
+                    </button>
+                  </div>
 
-                {/* Resize Fit Mode */}
-                <div className="pt-1">
-                  <span className="block text-xs font-medium text-slate-700">Resize Behavior</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
-                    {FIT_OPTIONS.map((opt) => (
+                  {scaleMode === 'upscale' ? (
+                    <div className="space-y-3.5">
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-zinc-800">Upscale Multiplier</span>
+                          <span className="font-mono-tabular text-zinc-600">
+                            {targetWidth} × {targetHeight} px
+                          </span>
+                        </div>
+                        <div className="mt-2 grid grid-cols-4 gap-1.5">
+                          {UPSCALE_MULTIPLIERS.map((mult) => (
+                            <button
+                              key={mult}
+                              type="button"
+                              disabled={selectedUpload.deleted}
+                              onClick={() => applyUpscaleMultiplier(mult)}
+                              className={`rounded-lg border py-2 font-mono-tabular text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                upscaleFactor === mult
+                                  ? 'border-zinc-950 bg-zinc-950 text-white'
+                                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+                              }`}
+                            >
+                              {mult}×
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <label htmlFor="sharpen-slider" className="text-xs font-semibold text-zinc-800">
+                            Detail Sharpening
+                          </label>
+                          <span className="font-mono-tabular text-xs font-semibold text-[#D71921]">
+                            {sharpen}%
+                          </span>
+                        </div>
+                        <input
+                          id="sharpen-slider"
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={sharpen}
+                          disabled={selectedUpload.deleted}
+                          onChange={(e) => setSharpen(Number(e.target.value))}
+                          className="studio-slider mt-2 w-full"
+                        />
+                        <div className="mt-2 grid grid-cols-4 gap-1">
+                          {[
+                            { label: 'Off', val: 0 },
+                            { label: 'Natural', val: 35 },
+                            { label: 'Crisp', val: 65 },
+                            { label: 'Max', val: 95 },
+                          ].map((s) => (
+                            <button
+                              key={s.label}
+                              type="button"
+                              disabled={selectedUpload.deleted}
+                              onClick={() => setSharpen(s.val)}
+                              className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                sharpen === s.val
+                                  ? 'border-zinc-950 bg-zinc-950 text-white'
+                                  : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {s.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-zinc-800">Dimensions (px)</label>
+                        <button
+                          type="button"
+                          onClick={() => setLockAspect((prev) => !prev)}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            lockAspect
+                              ? 'bg-zinc-100 text-zinc-950'
+                              : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+                          }`}
+                        >
+                          {lockAspect ? <Link2 className="h-3.5 w-3.5" /> : <Unlink2 className="h-3.5 w-3.5" />}
+                          <span>{lockAspect ? 'Locked' : 'Unlocked'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="width-input" className="block text-[11px] font-medium text-zinc-500">
+                            Width
+                          </label>
+                          <input
+                            id="width-input"
+                            type="number"
+                            min={16}
+                            max={MAX_OUTPUT_DIMENSION}
+                            value={targetWidth}
+                            disabled={selectedUpload.deleted}
+                            onChange={(e) => handleWidthChange(e.target.value)}
+                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="height-input" className="block text-[11px] font-medium text-zinc-500">
+                            Height
+                          </label>
+                          <input
+                            id="height-input"
+                            type="number"
+                            min={16}
+                            max={MAX_OUTPUT_DIMENSION}
+                            value={targetHeight}
+                            disabled={selectedUpload.deleted}
+                            onChange={(e) => handleHeightChange(e.target.value)}
+                            className="font-mono-tabular mt-1 w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-400"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { label: 'Original', val: 'original' },
+                            { label: '1920px', val: 1920 },
+                            { label: '1280px', val: 1280 },
+                            { label: '800px', val: 800 },
+                            { label: '50%', val: '50%' },
+                          ] as const
+                        ).map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            disabled={selectedUpload.deleted}
+                            onClick={() => applyPresetWidth(preset.val)}
+                            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 whitespace-nowrap shrink-0"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div>
+                        <span className="block text-xs font-medium text-zinc-700">Resize Behavior</span>
+                        <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1">
+                          {FIT_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              disabled={selectedUpload.deleted}
+                              onClick={() => setFitMode(opt.value)}
+                              className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                fitMode === opt.value
+                                  ? 'bg-white text-zinc-950 shadow-xs'
+                                  : 'text-zinc-600 hover:text-zinc-950'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700">
+                        <input
+                          type="checkbox"
+                          checked={withoutEnlargement}
+                          disabled={selectedUpload.deleted}
+                          onChange={(e) => setWithoutEnlargement(e.target.checked)}
+                          className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950"
+                        />
+                        <span>Prevent upscaling beyond original size</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: Transform & Tone */}
+              {controlTab === 'transform' && (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-zinc-800">Orientation &amp; Flip</span>
+                      <span className="font-mono-tabular text-[11px] text-zinc-500">{rotation}°</span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-4 gap-1.5">
                       <button
-                        key={opt.value}
                         type="button"
                         disabled={selectedUpload.deleted}
-                        onClick={() => setFitMode(opt.value)}
-                        className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          fitMode === opt.value
-                            ? 'bg-white text-slate-900 shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                        onClick={() => handleRotate(-90)}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                        title="Rotate 90° Left"
                       >
-                        {opt.label}
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>-90°</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        disabled={selectedUpload.deleted}
+                        onClick={() => handleRotate(90)}
+                        className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-200 bg-white py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                        title="Rotate 90° Right"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        <span>+90°</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedUpload.deleted}
+                        onClick={() => setFlipH((prev) => !prev)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg border py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
+                          flipH
+                            ? 'border-zinc-950 bg-zinc-950 text-white'
+                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50'
+                        }`}
+                        title="Flip Horizontally"
+                      >
+                        <FlipHorizontal2 className="h-3.5 w-3.5" />
+                        <span>Flip H</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedUpload.deleted}
+                        onClick={() => setFlipV((prev) => !prev)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg border py-2 text-xs font-medium whitespace-nowrap shrink-0 ${
+                          flipV
+                            ? 'border-zinc-950 bg-zinc-950 text-white'
+                            : 'border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50'
+                        }`}
+                        title="Flip Vertically"
+                      >
+                        <FlipVertical2 className="h-3.5 w-3.5" />
+                        <span>Flip V</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
 
-                <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={withoutEnlargement}
-                    disabled={selectedUpload.deleted}
-                    onChange={(e) => setWithoutEnlargement(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                  />
-                  <span>Prevent upscaling beyond original dimensions</span>
-                </label>
-              </div>
+                  <div className="space-y-3 border-t border-zinc-200 pt-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-zinc-800">Tone Adjustments</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrightness(100);
+                          setContrast(100);
+                          setSaturation(100);
+                          setGrayscale(false);
+                        }}
+                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900"
+                      >
+                        Reset Tone
+                      </button>
+                    </div>
 
-              <div className="my-5 border-t border-slate-200" />
+                    <div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-zinc-700">Brightness</span>
+                        <span className="font-mono-tabular text-zinc-900">{brightness}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={60}
+                        max={140}
+                        value={brightness}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setBrightness(Number(e.target.value))}
+                        className="studio-slider mt-1.5 w-full"
+                      />
+                    </div>
 
-              {/* Format & Compression Quality */}
-              <div className="space-y-4">
-                <div>
-                  <span className="block text-xs font-semibold text-slate-800">Output Format</span>
-                  <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-slate-100 p-1">
-                    {FORMAT_OPTIONS.map((fmt) => {
-                      const disabledFmt = fmt.value === 'avif' && !avifSupported;
-                      return (
-                        <button
-                          key={fmt.value}
-                          type="button"
-                          disabled={selectedUpload.deleted || disabledFmt}
-                          title={disabledFmt ? 'AVIF encoding is not supported in this browser' : undefined}
-                          onClick={() => setOutputFormat(fmt.value)}
-                          className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            outputFormat === fmt.value
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          } disabled:opacity-40`}
-                        >
-                          {fmt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                    <div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-zinc-700">Contrast</span>
+                        <span className="font-mono-tabular text-zinc-900">{contrast}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={60}
+                        max={140}
+                        value={contrast}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setContrast(Number(e.target.value))}
+                        className="studio-slider mt-1.5 w-full"
+                      />
+                    </div>
 
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="quality-slider" className="text-xs font-semibold text-slate-800">
-                      Compression Quality
+                    <div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-zinc-700">Saturation</span>
+                        <span className="font-mono-tabular text-zinc-900">{saturation}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={180}
+                        value={saturation}
+                        disabled={selectedUpload.deleted || grayscale}
+                        onChange={(e) => setSaturation(Number(e.target.value))}
+                        className="studio-slider mt-1.5 w-full disabled:opacity-40"
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-zinc-700">
+                      <input
+                        type="checkbox"
+                        checked={grayscale}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setGrayscale(e.target.checked)}
+                        className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950"
+                      />
+                      <span>Monochrome (Black &amp; White)</span>
                     </label>
-                    <span className="font-mono-tabular text-xs font-semibold text-blue-700">
-                      {outputFormat === 'png' ? 'Lossless' : `${quality}%`}
-                    </span>
-                  </div>
-                  <input
-                    id="quality-slider"
-                    type="range"
-                    min={10}
-                    max={100}
-                    step={1}
-                    value={quality}
-                    disabled={selectedUpload.deleted || outputFormat === 'png'}
-                    onChange={(e) => setQuality(Number(e.target.value))}
-                    className="studio-slider mt-2 w-full disabled:opacity-40"
-                  />
-                  <div className="mt-1 flex justify-between text-[11px] text-slate-500">
-                    <span>{outputFormat === 'png' ? 'PNG uses lossless encoding' : 'Smaller file'}</span>
-                    {outputFormat !== 'png' && <span>Higher fidelity</span>}
                   </div>
                 </div>
+              )}
 
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  Camera EXIF and GPS metadata are automatically stripped during export.
-                </p>
-              </div>
+              {/* TAB 3: Compress & Export */}
+              {controlTab === 'export' && (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <span className="block text-xs font-semibold text-zinc-800">Output Format</span>
+                    <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1">
+                      {FORMAT_OPTIONS.map((fmt) => {
+                        const disabledFmt = fmt.value === 'avif' && !avifSupported;
+                        return (
+                          <button
+                            key={fmt.value}
+                            type="button"
+                            disabled={selectedUpload.deleted || disabledFmt}
+                            title={disabledFmt ? 'AVIF encoding is not supported in this browser' : undefined}
+                            onClick={() => setOutputFormat(fmt.value)}
+                            className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              outputFormat === fmt.value
+                                ? 'bg-white text-zinc-950 shadow-xs'
+                                : 'text-zinc-600 hover:text-zinc-950'
+                            } disabled:opacity-40`}
+                          >
+                            {fmt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {outputFormat !== 'png' && (
+                    <div>
+                      <span className="block text-xs font-semibold text-zinc-800">Compression Mode</span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setCompressionMode('quality')}
+                          className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            compressionMode === 'quality'
+                              ? 'bg-white text-zinc-950 shadow-xs'
+                              : 'text-zinc-600 hover:text-zinc-950'
+                          }`}
+                        >
+                          Quality Slider
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompressionMode('target-kb')}
+                          className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            compressionMode === 'target-kb'
+                              ? 'bg-white text-zinc-950 shadow-xs'
+                              : 'text-zinc-600 hover:text-zinc-950'
+                          }`}
+                        >
+                          Target Max KB
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {outputFormat === 'png' ? (
+                    <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600">
+                      PNG exports use lossless compression. Switch to WebP or JPEG for target file size or quality control.
+                    </p>
+                  ) : compressionMode === 'quality' ? (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="quality-slider" className="text-xs font-semibold text-zinc-800">
+                          Compression Quality
+                        </label>
+                        <span className="font-mono-tabular text-xs font-semibold text-[#D71921]">
+                          {quality}%
+                        </span>
+                      </div>
+                      <input
+                        id="quality-slider"
+                        type="range"
+                        min={10}
+                        max={100}
+                        step={1}
+                        value={quality}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setQuality(Number(e.target.value))}
+                        className="studio-slider mt-2 w-full"
+                      />
+                      <div className="mt-1 flex justify-between text-[11px] text-zinc-500">
+                        <span>Smaller file</span>
+                        <span>Higher fidelity</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <label htmlFor="target-kb-input" className="block text-xs font-semibold text-zinc-800">
+                        Max Target File Size (KB)
+                      </label>
+                      <input
+                        id="target-kb-input"
+                        type="number"
+                        min={10}
+                        max={10000}
+                        value={targetMaxKb}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setTargetMaxKb(e.target.value)}
+                        className="font-mono-tabular w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {['100', '250', '500', '1000'].map((kb) => (
+                          <button
+                            key={kb}
+                            type="button"
+                            onClick={() => setTargetMaxKb(kb)}
+                            className={`rounded-md border px-2.5 py-1 font-mono-tabular text-xs font-medium whitespace-nowrap shrink-0 ${
+                              targetMaxKb === kb
+                                ? 'border-zinc-950 bg-zinc-950 text-white'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {kb} KB
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] leading-relaxed text-zinc-500">
+                    Camera EXIF and GPS metadata are automatically stripped during export.
+                  </p>
+                </div>
+              )}
 
               {/* Action Buttons */}
-              <div className="mt-6 space-y-2.5 border-t border-slate-200 pt-5">
+              <div className="mt-6 space-y-2.5 border-t border-zinc-200 pt-5">
                 <button
                   type="button"
                   onClick={handleApplyProcess}
                   disabled={isProcessing || selectedUpload.deleted}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  {isProcessing && <Loader2 className="h-4 w-4 animate-spin text-blue-600" />}
+                  {isProcessing && <Loader2 className="h-4 w-4 animate-spin text-[#D71921]" />}
                   <span>
                     {selectedUpload.deleted
                       ? 'Original Deleted (Upload Again)'
                       : isProcessing
-                        ? 'Compressing...'
-                        : 'Apply Compress & Resize'}
+                        ? 'Processing...'
+                        : 'Apply Studio Changes'}
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => activeResult && void handleDownloadResult(activeResult)}
-                  disabled={!activeResult || activeResult.deleted || isDownloading || isProcessing}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {isDownloading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4" />
-                  )}
-                  <span>
-                    {activeResult?.deleted
-                      ? 'Result Deleted After 5:00'
-                      : isDownloading
-                        ? 'Preparing Download...'
-                        : 'Download Result'}
-                  </span>
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyResult()}
+                    disabled={!activeResult || activeResult.deleted || isProcessing}
+                    title="Copy processed image to clipboard"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {copiedFeedback ? (
+                      <Check className="h-4 w-4 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                    <span>{copiedFeedback ? 'Copied' : 'Copy'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => activeResult && void handleDownloadResult(activeResult)}
+                    disabled={!activeResult || activeResult.deleted || isDownloading || isProcessing}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#D71921] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#b8141b] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isDownloading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    <span>
+                      {activeResult?.deleted
+                        ? 'Deleted After 5:00'
+                        : isDownloading
+                          ? 'Preparing...'
+                          : 'Download Result'}
+                    </span>
+                  </button>
+                </div>
 
                 {activeResult && !activeResult.deleted && (
-                  <div className="pt-1 text-center text-xs text-slate-600">
-                    <span className="font-mono-tabular font-medium text-slate-800">
+                  <div className="pt-1 text-center text-xs text-zinc-600">
+                    <span className="font-mono-tabular font-medium text-zinc-900">
                       {formatBytes(selectedUpload.sizeBytes)} → {formatBytes(activeResult.sizeBytes)}
                     </span>
                     {savingsPercent !== null && savingsPercent > 0 ? (
@@ -1057,8 +1612,8 @@ export default function App() {
                         ({savingsPercent}% saved)
                       </span>
                     ) : null}
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Downloading triggers 3:00 source deletion &amp; 5:00 result deletion.
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Download triggers 3:00 source &amp; 5:00 result deletion.
                     </p>
                   </div>
                 )}
@@ -1075,49 +1630,70 @@ export default function App() {
           selectedUploadId={selectedUpload?.id ?? null}
           onSelectUpload={handleSelectUpload}
           onDownloadResult={(res) => void handleDownloadResult(res)}
+          onDownloadAllReady={() => void handleDownloadAllReady()}
           onDeleteUploadNow={(id) => void handleDeleteUploadNow(id)}
           onDeleteResultNow={(id) => void handleDeleteResultNow(id)}
           onClearDeleted={() => void handleClearDeleted()}
         />
 
         {/* Retention Policy Explanation Strip */}
-        <section id="policy" className="mt-12 border-t border-slate-200 pt-8 pb-6">
-          <h2 className="text-lg font-semibold tracking-tight text-slate-900">
-            How Timed Automatic Deletion Works
+        <section id="policy" className="mt-12 border-t border-zinc-200 pt-8">
+          <h2 className="font-doto text-xl font-bold tracking-tight text-zinc-950">
+            Timed Automatic Deletion Policy
           </h2>
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-semibold text-slate-500">01. Local Browser Processing</div>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">
-                Zero Third-Party Uploads
+            <div className="rounded-xl border border-zinc-200 bg-white p-5">
+              <div className="font-mono-tabular text-xs font-semibold text-zinc-500">
+                01. STUDIO ENGINE
+              </div>
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
+                Upscale, Resize &amp; Compress
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                Images are resized and compressed directly in your browser and held only in an isolated temporary vault while you work.
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+                Process images directly in your browser with progressive 2×–4× upscaling, edge sharpening, tone edits, and target-KB compression.
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-semibold text-amber-700">02. 3-Minute Source Purge</div>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">
+            <div className="rounded-xl border border-zinc-200 bg-white p-5">
+              <div className="font-mono-tabular text-xs font-semibold text-amber-700">
+                02. 3:00 SOURCE PURGE
+              </div>
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
                 Uploaded Picture Deletes at 03:00
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                The moment you download a compressed result, a 3-minute countdown starts and permanently purges the uploaded original image.
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+                The moment you download a processed result, a 3-minute timer starts and permanently purges the uploaded original file.
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="text-xs font-semibold text-blue-700">03. 5-Minute Result Purge</div>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">
+            <div className="rounded-xl border border-zinc-200 bg-white p-5">
+              <div className="font-mono-tabular text-xs font-semibold text-[#D71921]">
+                03. 5:00 RESULT PURGE
+              </div>
+              <h3 className="mt-1.5 text-sm font-semibold text-zinc-950">
                 Result Picture Deletes at 05:00
               </h3>
-              <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-                Your compressed output stays available for re-download for 5 minutes after download, then automatically deletes from temporary storage.
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">
+                Your exported picture stays available for 5 minutes after download, then automatically purges from temporary browser storage.
               </p>
             </div>
           </div>
         </section>
       </main>
+
+      {/* Clean Studio Footer */}
+      <footer className="mt-12 border-t border-zinc-200 bg-white">
+        <div className="mx-auto flex max-w-[1280px] flex-col items-center justify-between gap-3 px-6 py-6 text-xs text-zinc-600 sm:flex-row">
+          <div className="flex items-center gap-3">
+            <span className="font-doto text-sm font-bold text-zinc-950">CLEARFRAME</span>
+            <span aria-hidden="true">·</span>
+            <span>Ephemeral Image Studio</span>
+          </div>
+          <p className="font-doto text-xs font-semibold tracking-wide text-zinc-900">
+            Developed by NAAVE SOLUTIONS 2026
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }
@@ -1131,7 +1707,7 @@ interface RetentionTimerCardProps {
   deletedAt: number | null;
   deletionReason: string | null;
   nowMs: number;
-  accent: 'amber' | 'blue';
+  accent: 'amber' | 'red';
   hasResult?: boolean;
   onDeleteNow?: () => void;
 }
@@ -1154,18 +1730,18 @@ function RetentionTimerCard({
     remainingMs !== null ? Math.min(100, Math.max(0, (remainingMs / totalMs) * 100)) : 100;
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
+    <div className="rounded-xl border border-zinc-200 bg-white p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-          <p className="mt-0.5 text-xs text-slate-500">{policyLabel}</p>
+          <h3 className="text-sm font-semibold text-zinc-950">{title}</h3>
+          <p className="mt-0.5 text-xs text-zinc-500">{policyLabel}</p>
         </div>
 
         {!deleted && hasResult && onDeleteNow && (
           <button
             type="button"
             onClick={onDeleteNow}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] whitespace-nowrap shrink-0"
           >
             <Trash2 className="h-3 w-3" />
             <span>Delete Now</span>
@@ -1176,43 +1752,43 @@ function RetentionTimerCard({
       <div className="mt-3">
         {deleted ? (
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700">
+            <span className="font-semibold text-zinc-800">
               {deletionReason === 'manual' ? 'Deleted manually' : 'Automatically deleted'}
             </span>
             {deletedAt ? (
-              <span className="font-mono-tabular text-slate-500">
+              <span className="font-mono-tabular text-zinc-500">
                 {formatTimeClock(deletedAt)}
               </span>
             ) : null}
           </div>
         ) : !hasResult ? (
-          <div className="text-xs text-slate-500">Process image to generate output file.</div>
+          <div className="text-xs text-zinc-500">Process image to generate output file.</div>
         ) : remainingMs !== null ? (
           <div>
             <div className="flex items-center justify-between text-xs">
-              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                <Clock className="h-3.5 w-3.5 text-slate-500" />
+              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-700">
+                <Clock className="h-3.5 w-3.5 text-zinc-500" />
                 <span>Time remaining</span>
               </span>
               <span
-                className={`font-mono-tabular text-sm font-semibold ${
-                  accent === 'amber' ? 'text-amber-700' : 'text-blue-700'
+                className={`font-doto text-base font-bold ${
+                  accent === 'amber' ? 'text-amber-700' : 'text-[#D71921]'
                 }`}
               >
                 {formatCountdown(remainingMs)}
               </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
               <div
                 className={`h-full transition-[width] duration-200 ${
-                  accent === 'amber' ? 'bg-amber-500' : 'bg-blue-600'
+                  accent === 'amber' ? 'bg-amber-500' : 'bg-[#D71921]'
                 }`}
                 style={{ width: `${progressPct}%` }}
               />
             </div>
           </div>
         ) : (
-          <div className="text-xs font-medium text-slate-700">
+          <div className="text-xs font-medium text-zinc-700">
             Waiting for download to start countdown
           </div>
         )}
