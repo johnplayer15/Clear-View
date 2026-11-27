@@ -1,0 +1,296 @@
+import { useEffect, useRef, useState } from 'react';
+import { ImageOff, Loader2, MoveHorizontal, Trash2, Upload } from 'lucide-react';
+import type { ResultItem, UploadItem } from '../types.ts';
+import { calcSavingsPercent, formatBytes } from '../utils/format.ts';
+
+export type PreviewMode = 'side-by-side' | 'split' | 'result';
+
+interface CompareCanvasProps {
+  upload: UploadItem;
+  result: ResultItem | null;
+  mode: PreviewMode;
+  isProcessing: boolean;
+  onUploadNewClick: () => void;
+}
+
+export function CompareCanvas({
+  upload,
+  result,
+  mode,
+  isProcessing,
+  onUploadNewClick,
+}: CompareCanvasProps) {
+  const [splitPercent, setSplitPercent] = useState(50);
+  const [origImgError, setOrigImgError] = useState(false);
+  const [resImgError, setResImgError] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+
+  useEffect(() => {
+    setOrigImgError(false);
+  }, [upload.previewUrl]);
+
+  useEffect(() => {
+    setResImgError(false);
+  }, [result?.previewUrl]);
+
+  const canShowOriginal = !upload.deleted && Boolean(upload.previewUrl) && !origImgError;
+  const canShowResult = Boolean(result && !result.deleted && result.previewUrl && !resImgError);
+
+  const updateSplitFromClientX = (clientX: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPercent(Math.min(96, Math.max(4, pct)));
+  };
+
+  if (mode === 'split' && canShowOriginal && canShowResult && result) {
+    return (
+      <div
+        ref={containerRef}
+        className="relative h-[420px] w-full select-none overflow-hidden rounded-xl border border-slate-200 bg-checkerboard"
+        onPointerDown={(e) => {
+          draggingRef.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateSplitFromClientX(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (!draggingRef.current) return;
+          updateSplitFromClientX(e.clientX);
+        }}
+        onPointerUp={() => {
+          draggingRef.current = false;
+        }}
+        onPointerCancel={() => {
+          draggingRef.current = false;
+        }}
+      >
+        {/* Result layer (right / base) */}
+        <img
+          src={result.previewUrl!}
+          alt={`Compressed result ${result.downloadFilename}`}
+          referrerPolicy="no-referrer"
+          onError={() => setResImgError(true)}
+          className="h-full w-full object-contain p-4"
+          draggable={false}
+        />
+
+        {/* Original layer (left / clipped) */}
+        <div
+          className="absolute inset-0 overflow-hidden"
+          style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+        >
+          <img
+            src={upload.previewUrl!}
+            alt={`Original upload ${upload.originalName}`}
+            referrerPolicy="no-referrer"
+            onError={() => setOrigImgError(true)}
+            className="h-full w-full object-contain p-4"
+            draggable={false}
+          />
+        </div>
+
+        {/* Split handle */}
+        <div
+          className="pointer-events-none absolute inset-y-0 w-0.5 bg-slate-900/80 shadow-sm"
+          style={{ left: `${splitPercent}%` }}
+        >
+          <div className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-800 shadow-md">
+            <MoveHorizontal className="h-4 w-4" />
+          </div>
+        </div>
+
+        <div className="pointer-events-none absolute top-3 left-3 rounded-md bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white">
+          Original · {formatBytes(upload.sizeBytes)}
+        </div>
+        <div className="pointer-events-none absolute top-3 right-3 rounded-md bg-blue-600/90 px-2.5 py-1 text-xs font-medium text-white">
+          {result.format.toUpperCase()} · {formatBytes(result.sizeBytes)}
+        </div>
+
+        {isProcessing && (
+          <div className="absolute inset-0 flex items-center justify-center bg-white/70 backdrop-blur-[1px]">
+            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+              <span>Compressing & resizing...</span>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (mode === 'result') {
+    return (
+      <div className="relative flex h-[420px] w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white/95 px-4 py-2.5 text-xs text-slate-600">
+          <span className="font-medium text-slate-900">Processed Output</span>
+          {result && !result.deleted ? (
+            <span className="font-mono-tabular">
+              {result.width} × {result.height} px · {result.format.toUpperCase()} · {formatBytes(result.sizeBytes)}
+            </span>
+          ) : (
+            <span>No active result</span>
+          )}
+        </div>
+
+        <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
+          {canShowResult && result ? (
+            <img
+              src={result.previewUrl!}
+              alt={`Processed result ${result.downloadFilename}`}
+              referrerPolicy="no-referrer"
+              onError={() => setResImgError(true)}
+              className="max-h-full max-w-full object-contain"
+            />
+          ) : (
+            <ExpiredFrame
+              title={result?.deleted ? 'Processed result deleted' : 'Ready to compress'}
+              subtitle={
+                result?.deleted
+                  ? 'This result expired automatically 5 minutes after download.'
+                  : 'Adjust settings and apply compression to preview the result.'
+              }
+              showUploadButton={upload.deleted && (!result || result.deleted)}
+              onUploadNewClick={onUploadNewClick}
+            />
+          )}
+
+          {isProcessing && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/70 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                <span>Compressing & resizing...</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Default: Side-by-Side view
+  const savings = result && !result.deleted ? calcSavingsPercent(upload.sizeBytes, result.sizeBytes) : null;
+
+  return (
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      {/* Original Upload Pane */}
+      <div className="flex h-[380px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-slate-900">Uploaded Original</span>
+          <span className="font-mono-tabular text-slate-600">
+            {upload.width} × {upload.height} · {formatBytes(upload.sizeBytes)}
+          </span>
+        </div>
+        <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
+          {canShowOriginal ? (
+            <img
+              src={upload.previewUrl!}
+              alt={`Original image ${upload.originalName}`}
+              referrerPolicy="no-referrer"
+              onError={() => setOrigImgError(true)}
+              className="max-h-full max-w-full object-contain"
+            />
+          ) : (
+            <ExpiredFrame
+              title={upload.deleted ? 'Original deleted' : 'Preview unavailable'}
+              subtitle={
+                upload.deletionReason === 'downloaded-3m'
+                  ? 'Automatically deleted 3 minutes after download.'
+                  : upload.deletionReason === 'manual'
+                    ? 'Deleted manually from temporary vault.'
+                    : 'Original source image is no longer in temporary storage.'
+              }
+              showUploadButton={upload.deleted && (!result || result.deleted)}
+              onUploadNewClick={onUploadNewClick}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Processed Result Pane */}
+      <div className="flex h-[380px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-checkerboard">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
+          <span className="font-semibold text-slate-900">Compressed Result</span>
+          {result && !result.deleted ? (
+            <span className="font-mono-tabular text-slate-700">
+              {result.width} × {result.height} · {formatBytes(result.sizeBytes)}
+              {savings !== null && savings > 0 ? (
+                <span className="ml-1.5 font-semibold text-emerald-700">(-{savings}%)</span>
+              ) : null}
+            </span>
+          ) : (
+            <span className="text-slate-500">Pending</span>
+          )}
+        </div>
+        <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
+          {canShowResult && result ? (
+            <img
+              src={result.previewUrl!}
+              alt={`Processed image ${result.downloadFilename}`}
+              referrerPolicy="no-referrer"
+              onError={() => setResImgError(true)}
+              className="max-h-full max-w-full object-contain"
+            />
+          ) : (
+            <ExpiredFrame
+              title={result?.deleted ? 'Result deleted' : 'Awaiting processing'}
+              subtitle={
+                result?.deletionReason === 'downloaded-5m'
+                  ? 'Automatically deleted 5 minutes after download.'
+                  : result?.deleted
+                    ? 'Removed from temporary vault.'
+                    : 'Click Apply Compress & Resize to generate output.'
+              }
+              showUploadButton={false}
+              onUploadNewClick={onUploadNewClick}
+            />
+          )}
+
+          {isProcessing && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white/75 backdrop-blur-[1px]">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-sm">
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                <span>Processing image...</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ExpiredFrameProps {
+  title: string;
+  subtitle: string;
+  showUploadButton: boolean;
+  onUploadNewClick: () => void;
+}
+
+function ExpiredFrame({ title, subtitle, showUploadButton, onUploadNewClick }: ExpiredFrameProps) {
+  return (
+    <div className="flex max-w-xs flex-col items-center rounded-xl border border-slate-200 bg-white/95 px-6 py-6 text-center shadow-xs">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
+        {title.toLowerCase().includes('deleted') ? (
+          <Trash2 className="h-5 w-5" />
+        ) : (
+          <ImageOff className="h-5 w-5" />
+        )}
+      </div>
+      <p className="text-sm font-semibold text-slate-900">{title}</p>
+      <p className="mt-1 text-xs leading-relaxed text-slate-600">{subtitle}</p>
+      {showUploadButton && (
+        <button
+          type="button"
+          onClick={onUploadNewClick}
+          className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
+        >
+          <Upload className="h-3.5 w-3.5" />
+          <span>Upload New Picture</span>
+        </button>
+      )}
+    </div>
+  );
+}

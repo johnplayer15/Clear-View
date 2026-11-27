@@ -1,0 +1,6 @@
+{
+  "name": "ClearFrame",
+  "description": "Compress and resize pictures with automatic timed deletion: uploaded originals purge 3 minutes after download and processed results purge after 5 minutes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
