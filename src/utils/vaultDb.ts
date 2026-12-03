@@ -83,7 +83,24 @@ async function deleteFromStore(storeName: string, id: string): Promise<void> {
   });
 }
 
-export async function loadVaultState(): Promise<{
+export interface VaultScope {
+  ownerUser: string;
+  sessionId: string;
+  isolateBySession: boolean;
+}
+
+function matchesVaultScope(
+  record: { ownerUser?: string; sessionId?: string },
+  scope?: VaultScope
+): boolean {
+  if (!scope) return true;
+  if (scope.isolateBySession) {
+    return record.sessionId === scope.sessionId && record.ownerUser === scope.ownerUser;
+  }
+  return record.ownerUser === scope.ownerUser;
+}
+
+export async function loadVaultState(scope?: VaultScope): Promise<{
   uploads: UploadRecord[];
   results: ResultRecord[];
 }> {
@@ -99,7 +116,27 @@ export async function loadVaultState(): Promise<{
   for (const u of uploads) memUploads.set(u.id, u);
   for (const r of results) memResults.set(r.id, r);
 
-  return enforceVaultExpirations(uploads, results);
+  // Enforce TTL expirations across all persisted records first so orphaned sessions still auto-purge
+  const cleaned = await enforceVaultExpirations(uploads, results);
+
+  if (!scope) {
+    return cleaned;
+  }
+
+  return {
+    uploads: cleaned.uploads.filter((u) => matchesVaultScope(u, scope)),
+    results: cleaned.results.filter((r) => matchesVaultScope(r, scope)),
+  };
+}
+
+/**
+ * Admin-only loader returning all users' sessions & files currently in temporary storage before deletion.
+ */
+export async function loadAllVaultRecordsForAdmin(): Promise<{
+  uploads: UploadRecord[];
+  results: ResultRecord[];
+}> {
+  return loadVaultState(undefined);
 }
 
 export async function enforceVaultExpirations(

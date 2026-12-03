@@ -1,15 +1,16 @@
 import { useState, type FormEvent } from 'react';
-import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react';
-import { verifyCredentials } from '../utils/auth.ts';
+import { AlertCircle, ArrowLeft, ArrowRight, Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react';
+import { verifyLogin, type AuthSession } from '../utils/auth.ts';
 import { DotSolarSystem } from './DotSolarSystem.tsx';
 
 interface LoginPageProps {
   theme: 'dark' | 'light';
   onToggleTheme: (next: 'dark' | 'light') => void;
-  onLoginSuccess: (username: string) => void;
+  onLoginSuccess: (session: AuthSession) => void;
+  onBackToStudio?: () => void;
 }
 
-export function LoginPage({ theme, onToggleTheme, onLoginSuccess }: LoginPageProps) {
+export function LoginPage({ theme, onToggleTheme, onLoginSuccess, onBackToStudio }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -22,12 +23,12 @@ export function LoginPage({ theme, onToggleTheme, onLoginSuccess }: LoginPagePro
     setIsSubmitting(true);
 
     try {
-      const ok = await verifyCredentials(username, password);
-      if (!ok) {
+      const session = await verifyLogin(username, password);
+      if (!session) {
         setError('Invalid username or password.');
         return;
       }
-      onLoginSuccess(username.trim());
+      onLoginSuccess(session);
     } catch {
       setError('Authentication failed. Please try again.');
     } finally {
@@ -42,9 +43,21 @@ export function LoginPage({ theme, onToggleTheme, onLoginSuccess }: LoginPagePro
 
       {/* Top Bar */}
       <header className="relative z-10 mx-auto flex w-full max-w-[1280px] items-center justify-between gap-8 px-6 py-5">
-        <span className="font-doto text-xl font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap shrink-0">
-          CLEARFRAME
-        </span>
+        <div className="flex items-center gap-4">
+          <span className="font-doto text-xl font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap shrink-0">
+            CLEARFRAME
+          </span>
+          {onBackToStudio && (
+            <button
+              type="button"
+              onClick={onBackToStudio}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300/80 bg-white/85 px-3 py-1.5 text-xs font-medium text-zinc-700 backdrop-blur-md transition-colors hover:bg-white hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-950/85 dark:text-zinc-300 dark:hover:text-white whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to Studio</span>
+            </button>
+          )}
+        </div>
 
         {/* Black / White Theme Switcher */}
         <div

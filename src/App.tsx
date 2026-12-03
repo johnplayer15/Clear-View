@@ -13,6 +13,7 @@ import {
   ImagePlus,
   Link2,
   Loader2,
+  LogIn,
   LogOut,
   Moon,
   Plus,
@@ -51,9 +52,13 @@ import type {
   WatermarkPosition,
 } from './types.ts';
 import {
-  getActiveUsernameHint,
+  getActiveSessionId,
   isLoginGateEnabled,
+  isSessionIsolationEnabled,
+  rotateActiveSessionId,
   setLoginGateEnabled,
+  setSessionIsolationEnabled,
+  type AuthSession,
 } from './utils/auth.ts';
 import { inspectBlobMetadata } from './utils/exifInspector.ts';
 import { calcSavingsPercent, formatBytes, formatCountdown, formatTimeClock } from './utils/format.ts';
@@ -180,10 +185,26 @@ const UPSCALE_MULTIPLIERS = [1.5, 2, 3, 4] as const;
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [loginGateEnabled, setLoginGateEnabledState] = useState<boolean>(() => isLoginGateEnabled());
-  const [authenticatedUser, setAuthenticatedUser] = useState<string | null>(() =>
-    isLoginGateEnabled() ? null : getActiveUsernameHint()
+  const [sessionIsolationEnabled, setSessionIsolationEnabledState] = useState<boolean>(() =>
+    isSessionIsolationEnabled()
   );
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => getActiveSessionId());
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() =>
+    isLoginGateEnabled() ? null : { username: 'guest', role: 'user' }
+  );
+  const authenticatedUser = authSession?.username ?? null;
+  const isAdmin = authSession?.role === 'admin';
   const [showAccountModal, setShowAccountModal] = useState(false);
+  const [showManualLogin, setShowManualLogin] = useState(false);
+
+  const vaultScope = useMemo(
+    () => ({
+      ownerUser: authSession?.username ?? 'guest',
+      sessionId: activeSessionId,
+      isolateBySession: sessionIsolationEnabled,
+    }),
+    [authSession, activeSessionId, sessionIsolationEnabled]
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlsRef = useRef<Map<string, string>>(new Map());
@@ -289,22 +310,16 @@ export default function App() {
 
   const syncStateFromRecords = useCallback(
     (nextUploads: UploadRecord[], nextResults: ResultRecord[]) => {
-      for (const u of nextUploads) {
-        if (u.deleted || !u.blob) {
-          const url = objectUrlsRef.current.get(`upload:${u.id}`);
-          if (url) {
-            URL.revokeObjectURL(url);
-            objectUrlsRef.current.delete(`upload:${u.id}`);
-          }
-        }
-      }
-      for (const r of nextResults) {
-        if (r.deleted || !r.blob) {
-          const url = objectUrlsRef.current.get(`result:${r.id}`);
-          if (url) {
-            URL.revokeObjectURL(url);
-            objectUrlsRef.current.delete(`result:${r.id}`);
-          }
+      const activeUploadIds = new Set(nextUploads.filter((u) => !u.deleted && u.blob).map((u) => u.id));
+      const activeResultIds = new Set(nextResults.filter((r) => !r.deleted && r.blob).map((r) => r.id));
+
+      for (const [key, url] of objectUrlsRef.current.entries()) {
+        if (key.startsWith('upload:') && !activeUploadIds.has(key.slice(7))) {
+          URL.revokeObjectURL(url);
+          objectUrlsRef.current.delete(key);
+        } else if (key.startsWith('result:') && !activeResultIds.has(key.slice(7))) {
+          URL.revokeObjectURL(url);
+          objectUrlsRef.current.delete(key);
         }
       }
       setUploadRecords(nextUploads);
@@ -313,30 +328,50 @@ export default function App() {
     []
   );
 
-  // Load persisted ephemeral vault on mount
+  const reloadScopedVault = useCallback(async () => {
+    const vault = await loadVaultState(vaultScope);
+    syncStateFromRecords(vault.uploads, vault.results);
+    setSelectedUploadId((prev) =>
+      prev && vault.uploads.some((u) => u.id === prev) ? prev : (vault.uploads[0]?.id ?? null)
+    );
+  }, [vaultScope, syncStateFromRecords]);
+
+  // Load persisted ephemeral vault scoped to the active user/session
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [vault, canAvif] = await Promise.all([loadVaultState(), supportsAvifEncoding()]);
+      const [vault, canAvif] = await Promise.all([
+        loadVaultState(vaultScope),
+        supportsAvifEncoding(),
+      ]);
       if (!active) return;
       setAvifSupported(canAvif);
       syncStateFromRecords(vault.uploads, vault.results);
       if (vault.uploads.length > 0) {
         const first = vault.uploads[0];
-        setSelectedUploadId(first.id);
+        setSelectedUploadId((prev) =>
+          prev && vault.uploads.some((u) => u.id === prev) ? prev : first.id
+        );
         setTargetWidth(String(first.width));
         setTargetHeight(String(first.height));
+      } else {
+        setSelectedUploadId(null);
       }
     })();
 
     return () => {
       active = false;
+    };
+  }, [vaultScope, syncStateFromRecords]);
+
+  useEffect(() => {
+    return () => {
       for (const url of objectUrlsRef.current.values()) {
         URL.revokeObjectURL(url);
       }
       objectUrlsRef.current.clear();
     };
-  }, [syncStateFromRecords]);
+  }, []);
 
   // Smooth live countdown clock
   useEffect(() => {
@@ -572,6 +607,8 @@ export default function App() {
         const newResult: ResultRecord = {
           id: crypto.randomUUID(),
           uploadId: uploadRec.id,
+          ownerUser: uploadRec.ownerUser ?? vaultScope.ownerUser,
+          sessionId: uploadRec.sessionId ?? vaultScope.sessionId,
           downloadFilename: processed.downloadFilename,
           format: processed.format,
           mimeType: processed.mimeType,
@@ -641,6 +678,8 @@ export default function App() {
       privacyStrokes,
       backgroundConfig,
       watermarkConfig,
+      vaultScope.ownerUser,
+      vaultScope.sessionId,
       syncStateFromRecords,
     ]
   );
@@ -664,6 +703,8 @@ export default function App() {
           const now = Date.now();
           const newUpload: UploadRecord = {
             id: crypto.randomUUID(),
+            ownerUser: vaultScope.ownerUser,
+            sessionId: vaultScope.sessionId,
             originalName: meta.originalName,
             format: meta.format,
             mimeType: meta.mimeType,
@@ -716,12 +757,12 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [uploadRecords, resultRecords, runProcess, resetStudioTransforms]
+    [uploadRecords, resultRecords, runProcess, resetStudioTransforms, vaultScope.ownerUser, vaultScope.sessionId]
   );
 
   // Global Ctrl+V / Cmd+V clipboard image paste support
   useEffect(() => {
-    if (!authenticatedUser) return;
+    if (!authenticatedUser || (loginGateEnabled && !authSession) || showManualLogin) return;
     const onPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -748,7 +789,7 @@ export default function App() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [authenticatedUser, handleUploadFiles]);
+  }, [authenticatedUser, loginGateEnabled, authSession, showManualLogin, handleUploadFiles]);
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -1294,17 +1335,50 @@ export default function App() {
   const handleToggleLoginGate = (enabled: boolean) => {
     setLoginGateEnabled(enabled);
     setLoginGateEnabledState(enabled);
-    if (!enabled && !authenticatedUser) {
-      setAuthenticatedUser(getActiveUsernameHint());
+    if (!enabled && !authSession) {
+      setAuthSession({ username: 'guest', role: 'user' });
     }
   };
 
-  if (loginGateEnabled && !authenticatedUser) {
+  const handleToggleSessionIsolation = (enabled: boolean) => {
+    setSessionIsolationEnabled(enabled);
+    setSessionIsolationEnabledState(enabled);
+  };
+
+  const handleStartNewPrivateSession = () => {
+    const nextSid = rotateActiveSessionId();
+    setActiveSessionId(nextSid);
+    syncStateFromRecords([], []);
+    setSelectedUploadId(null);
+    setCropRect(null);
+    setPrivacyStrokes([]);
+    setNoticeMessage('Started a clean private session. Previous photos are hidden from this workspace.');
+  };
+
+  const handleSignOut = () => {
+    const nextSid = rotateActiveSessionId();
+    setActiveSessionId(nextSid);
+    syncStateFromRecords([], []);
+    setSelectedUploadId(null);
+    setShowAccountModal(false);
+    setShowManualLogin(false);
+    setAuthSession(loginGateEnabled ? null : { username: 'guest', role: 'user' });
+  };
+
+  if ((loginGateEnabled && !authSession) || showManualLogin) {
     return (
       <LoginPage
         theme={theme}
         onToggleTheme={setTheme}
-        onLoginSuccess={(user) => setAuthenticatedUser(user)}
+        onLoginSuccess={(session) => {
+          const nextSid = rotateActiveSessionId();
+          setActiveSessionId(nextSid);
+          syncStateFromRecords([], []);
+          setSelectedUploadId(null);
+          setAuthSession(session);
+          setShowManualLogin(false);
+        }}
+        onBackToStudio={!loginGateEnabled && showManualLogin ? () => setShowManualLogin(false) : undefined}
       />
     );
   }
@@ -1325,12 +1399,17 @@ export default function App() {
         onChange={handleFileInputChange}
       />
 
-      {showAccountModal && (
+      {showAccountModal && isAdmin && (
         <AccountModal
           loginGateEnabled={loginGateEnabled}
           onToggleLoginGate={handleToggleLoginGate}
+          sessionIsolationEnabled={sessionIsolationEnabled}
+          onToggleSessionIsolation={handleToggleSessionIsolation}
           onClose={() => setShowAccountModal(false)}
-          onCredentialsUpdated={(newUser) => setAuthenticatedUser(newUser)}
+          onCredentialsUpdated={(newUser) =>
+            setAuthSession((prev) => (prev ? { ...prev, username: newUser } : prev))
+          }
+          onAdminVaultMutated={() => void reloadScopedVault()}
         />
       )}
 
@@ -1391,14 +1470,32 @@ export default function App() {
         </div>
       </header>
 
-      {/* Workspace Control Strip: Theme Switch (Black / White), Admin Dashboard, Sign Out */}
+      {/* Workspace Control Strip: Session Status, Theme Switch (Black / White), New Session, Admin Dashboard, Sign In / Sign Out */}
       <div className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-900 dark:bg-zinc-950/60">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-6 py-2.5 text-xs">
-          <div className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
-            <span>{loginGateEnabled ? 'Signed in as' : 'Direct access'}</span>
+          <div className="flex flex-wrap items-center gap-2 text-zinc-600 dark:text-zinc-400">
+            <span>{authSession && authSession.username !== 'guest' ? 'Signed in as' : 'Direct access'}</span>
             <span className="font-mono-tabular font-semibold text-zinc-950 dark:text-white">
-              {authenticatedUser}
+              {authenticatedUser ?? 'guest'}
             </span>
+            {isAdmin && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-medium text-[#D71921]">Admin</span>
+              </>
+            )}
+            {authSession?.role === 'user' && authSession.username !== 'guest' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-700 dark:text-zinc-300">Private editor</span>
+              </>
+            )}
+            {sessionIsolationEnabled && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 dark:text-emerald-400">Private user session</span>
+              </>
+            )}
             {!loginGateEnabled && (
               <>
                 <span aria-hidden="true">·</span>
@@ -1407,7 +1504,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* Black / White Theme Switcher */}
             <div
               role="group"
@@ -1440,19 +1537,42 @@ export default function App() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAccountModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
-            >
-              <Shield className="h-3.5 w-3.5" />
-              <span>Admin Dashboard</span>
-            </button>
-
-            {loginGateEnabled && (
+            {sessionIsolationEnabled && uploads.length > 0 && (
               <button
                 type="button"
-                onClick={() => setAuthenticatedUser(null)}
+                onClick={handleStartNewPrivateSession}
+                title="Start a fresh isolated session and hide current photos"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>New Session</span>
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                <span>Admin Dashboard</span>
+              </button>
+            )}
+
+            {authSession?.username === 'guest' ? (
+              <button
+                type="button"
+                onClick={() => setShowManualLogin(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>Sign In</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignOut}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
               >
                 <LogOut className="h-3.5 w-3.5" />

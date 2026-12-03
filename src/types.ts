@@ -70,6 +70,8 @@ export interface StudioPreset {
 
 export interface UploadRecord {
   id: string;
+  ownerUser?: string;
+  sessionId?: string;
   originalName: string;
   format: string;
   mimeType: string;
@@ -89,6 +91,8 @@ export interface UploadRecord {
 export interface ResultRecord {
   id: string;
   uploadId: string;
+  ownerUser?: string;
+  sessionId?: string;
   downloadFilename: string;
   format: OutputFormat;
   mimeType: string;
