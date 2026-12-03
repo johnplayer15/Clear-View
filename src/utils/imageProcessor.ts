@@ -34,7 +34,8 @@ export interface ProcessImageOptions {
   height: number | null;
   format: OutputFormat;
   quality: number; // 10 - 100
-  targetMaxKb: number | null;
+  targetMaxBytes: number | null;
+  autoScaleToTarget?: boolean;
   fit: ResizeFit;
   withoutEnlargement: boolean;
   sharpen: number; // 0 - 100
@@ -55,6 +56,7 @@ export interface ProcessedImageResult {
   mimeType: string;
   sizeBytes: number;
   effectiveQuality: number;
+  hitTargetSize: boolean;
   downloadFilename: string;
 }
 
@@ -382,23 +384,44 @@ export async function processImageBlob(
       curH = nextH;
     }
 
-    // Step 4: Final output canvas + optional sharpening convolution
-    const outCanvas = createCanvas(dw, dh);
-    const outCtx = outCanvas.getContext('2d');
-    if (!outCtx) throw new Error('Canvas 2D context is unavailable.');
+    // Step 4: Render helper at specific output dimensions
+    const renderAtDimensions = (outW: number, outH: number): HTMLCanvasElement => {
+      let stepSource = currentCanvas;
+      let sW = curW;
+      let sH = curH;
 
-    if (options.format === 'jpeg') {
-      outCtx.fillStyle = '#ffffff';
-      outCtx.fillRect(0, 0, dw, dh);
-    }
+      while (sW * 0.5 > outW * 1.25 && sH * 0.5 > outH * 1.25) {
+        const nextW = Math.max(outW, Math.round(sW * 0.5));
+        const nextH = Math.max(outH, Math.round(sH * 0.5));
+        const stepCanvas = createCanvas(nextW, nextH);
+        const stepCtx = stepCanvas.getContext('2d');
+        if (!stepCtx) break;
+        stepCtx.imageSmoothingEnabled = true;
+        stepCtx.imageSmoothingQuality = 'high';
+        stepCtx.drawImage(stepSource, 0, 0, sW, sH, 0, 0, nextW, nextH);
+        stepSource = stepCanvas;
+        sW = nextW;
+        sH = nextH;
+      }
 
-    outCtx.imageSmoothingEnabled = true;
-    outCtx.imageSmoothingQuality = 'high';
-    outCtx.drawImage(currentCanvas, 0, 0, curW, curH, 0, 0, dw, dh);
+      const canvas = createCanvas(outW, outH);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D context is unavailable.');
 
-    if (options.sharpen > 0) {
-      applySharpenFilter(outCtx, dw, dh, options.sharpen);
-    }
+      if (options.format === 'jpeg') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+      }
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(stepSource, 0, 0, sW, sH, 0, 0, outW, outH);
+
+      if (options.sharpen > 0) {
+        applySharpenFilter(ctx, outW, outH, options.sharpen);
+      }
+      return canvas;
+    };
 
     let effectiveFormat: OutputFormat = options.format;
     if (effectiveFormat === 'avif' && !(await supportsAvifEncoding())) {
@@ -406,50 +429,91 @@ export async function processImageBlob(
     }
 
     const meta = FORMAT_META[effectiveFormat];
+    let finalW = dw;
+    let finalH = dh;
     let effectiveQuality = options.quality;
     let encodedBlob: Blob;
+    let hitTargetSize = true;
 
-    if (effectiveFormat === 'png') {
-      encodedBlob = await encodeCanvasBlob(outCanvas, meta.mime);
-    } else if (options.targetMaxKb !== null && options.targetMaxKb > 0) {
-      // Binary search highest quality under targetMaxKb
-      const targetBytes = options.targetMaxKb * 1024;
-      let low = 8;
+    const findBestQualityUnderTarget = async (
+      canvas: HTMLCanvasElement,
+      targetBytes: number
+    ): Promise<{ blob: Blob; quality: number; fits: boolean }> => {
+      if (effectiveFormat === 'png') {
+        const pngBlob = await encodeCanvasBlob(canvas, meta.mime);
+        return { blob: pngBlob, quality: 100, fits: pngBlob.size <= targetBytes };
+      }
+
+      let low = 5;
       let high = 96;
-      let bestBlob = await encodeCanvasBlob(outCanvas, meta.mime, low);
-      let bestQuality = low;
+      const minBlob = await encodeCanvasBlob(canvas, meta.mime, low);
+      if (minBlob.size > targetBytes) {
+        return { blob: minBlob, quality: low, fits: false };
+      }
 
-      if (bestBlob.size <= targetBytes) {
-        for (let i = 0; i < 6; i++) {
-          const mid = Math.round((low + high) / 2);
-          const candidate = await encodeCanvasBlob(outCanvas, meta.mime, mid);
-          if (candidate.size <= targetBytes) {
-            bestBlob = candidate;
-            bestQuality = mid;
-            low = mid + 1;
-          } else {
-            high = mid - 1;
-          }
-          if (low > high) break;
+      let bestBlob = minBlob;
+      let bestQuality = low;
+      for (let i = 0; i < 7; i++) {
+        const mid = Math.round((low + high) / 2);
+        const candidate = await encodeCanvasBlob(canvas, meta.mime, mid);
+        if (candidate.size <= targetBytes) {
+          bestBlob = candidate;
+          bestQuality = mid;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+        if (low > high) break;
+      }
+      return { blob: bestBlob, quality: bestQuality, fits: true };
+    };
+
+    if (options.targetMaxBytes !== null && options.targetMaxBytes > 0) {
+      const targetBytes = Math.max(1024, Math.round(options.targetMaxBytes));
+      let attemptCanvas = renderAtDimensions(finalW, finalH);
+      let attempt = await findBestQualityUnderTarget(attemptCanvas, targetBytes);
+
+      // If quality reduction alone cannot fit the target size and autoScaleToTarget is enabled,
+      // progressively downscale dimensions until the file fits under targetBytes.
+      if (!attempt.fits && options.autoScaleToTarget !== false) {
+        for (let step = 0; step < 6 && !attempt.fits; step++) {
+          const ratio = Math.sqrt(targetBytes / attempt.blob.size) * 0.92;
+          const clampedRatio = Math.min(0.85, Math.max(0.25, ratio));
+          const nextW = Math.max(32, Math.round(finalW * clampedRatio));
+          const nextH = Math.max(32, Math.round(finalH * clampedRatio));
+          if (nextW === finalW && nextH === finalH) break;
+          finalW = nextW;
+          finalH = nextH;
+          attemptCanvas = renderAtDimensions(finalW, finalH);
+          attempt = await findBestQualityUnderTarget(attemptCanvas, targetBytes);
         }
       }
-      encodedBlob = bestBlob;
-      effectiveQuality = bestQuality;
+
+      encodedBlob = attempt.blob;
+      effectiveQuality = attempt.quality;
+      hitTargetSize = attempt.fits;
     } else {
-      encodedBlob = await encodeCanvasBlob(outCanvas, meta.mime, options.quality);
+      const outCanvas = renderAtDimensions(finalW, finalH);
+      if (effectiveFormat === 'png') {
+        encodedBlob = await encodeCanvasBlob(outCanvas, meta.mime);
+        effectiveQuality = 100;
+      } else {
+        encodedBlob = await encodeCanvasBlob(outCanvas, meta.mime, options.quality);
+      }
     }
 
     const stem = sanitizeFilename(originalName).replace(/\.[^/.]+$/, '');
-    const downloadFilename = sanitizeFilename(`${stem}-${dw}x${dh}.${meta.ext}`);
+    const downloadFilename = sanitizeFilename(`${stem}-${finalW}x${finalH}.${meta.ext}`);
 
     return {
       blob: encodedBlob,
-      width: dw,
-      height: dh,
+      width: finalW,
+      height: finalH,
       format: effectiveFormat,
       mimeType: encodedBlob.type || meta.mime,
       sizeBytes: encodedBlob.size,
       effectiveQuality,
+      hitTargetSize,
       downloadFilename,
     };
   } finally {

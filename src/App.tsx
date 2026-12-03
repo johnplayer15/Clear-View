@@ -56,6 +56,7 @@ import {
 type ControlTab = 'dimensions' | 'transform' | 'export';
 type ScaleMode = 'resize' | 'upscale';
 type CompressionMode = 'quality' | 'target-kb';
+type SizeUnit = 'KB' | 'MB';
 type ThemeMode = 'dark' | 'light';
 
 const THEME_STORAGE_KEY = 'clearframe_theme';
@@ -135,7 +136,9 @@ export default function App() {
   const [outputFormat, setOutputFormat] = useState<OutputFormat>('webp');
   const [compressionMode, setCompressionMode] = useState<CompressionMode>('quality');
   const [quality, setQuality] = useState(82);
-  const [targetMaxKb, setTargetMaxKb] = useState<string>('250');
+  const [targetSizeValue, setTargetSizeValue] = useState<string>('250');
+  const [targetSizeUnit, setTargetSizeUnit] = useState<SizeUnit>('KB');
+  const [autoScaleToTarget, setAutoScaleToTarget] = useState(true);
 
   // Sync Tailwind v4 `.dark` class on <html>
   useEffect(() => {
@@ -368,10 +371,13 @@ export default function App() {
         const parsedW = wStr.trim() === '' ? null : Number(wStr);
         const parsedH = hStr.trim() === '' ? null : Number(hStr);
 
-        const parsedTargetKb =
-          compressionMode === 'target-kb' && outputFormat !== 'png'
-            ? Math.max(10, Math.round(Number(targetMaxKb) || 250))
-            : null;
+        const parsedTargetBytes = (() => {
+          if (compressionMode !== 'target-kb') return null;
+          const numeric = Number(targetSizeValue);
+          if (!Number.isFinite(numeric) || numeric <= 0) return null;
+          const multiplier = targetSizeUnit === 'MB' ? 1024 * 1024 : 1024;
+          return Math.max(1024, Math.round(numeric * multiplier));
+        })();
 
         const effectiveNoEnlarge = overrideOpts
           ? overrideOpts.withoutEnlargement
@@ -390,7 +396,8 @@ export default function App() {
               : null,
           format: outputFormat,
           quality,
-          targetMaxKb: parsedTargetKb,
+          targetMaxBytes: overrideOpts ? null : parsedTargetBytes,
+          autoScaleToTarget,
           fit: fitMode,
           withoutEnlargement: effectiveNoEnlarge,
           sharpen: overrideOpts ? overrideOpts.sharpen : sharpen,
@@ -402,6 +409,12 @@ export default function App() {
           saturation: overrideOpts ? overrideOpts.saturation : saturation,
           grayscale: overrideOpts ? overrideOpts.grayscale : grayscale,
         });
+
+        if (!overrideOpts && parsedTargetBytes !== null && !processed.hitTargetSize) {
+          setNoticeMessage(
+            `Smallest possible size at current dimensions is ${formatBytes(processed.sizeBytes)}. Enable auto-resize dimensions to shrink further.`
+          );
+        }
 
         const now = Date.now();
         const newResult: ResultRecord = {
@@ -457,7 +470,9 @@ export default function App() {
       targetHeight,
       compressionMode,
       outputFormat,
-      targetMaxKb,
+      targetSizeValue,
+      targetSizeUnit,
+      autoScaleToTarget,
       scaleMode,
       withoutEnlargement,
       quality,
@@ -1583,43 +1598,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {outputFormat !== 'png' && (
-                    <div>
-                      <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                        Compression Mode
-                      </span>
-                      <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
-                        <button
-                          type="button"
-                          onClick={() => setCompressionMode('quality')}
-                          className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            compressionMode === 'quality'
-                              ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
-                              : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
-                          }`}
-                        >
-                          Quality Slider
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCompressionMode('target-kb')}
-                          className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            compressionMode === 'target-kb'
-                              ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
-                              : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
-                          }`}
-                        >
-                          Target Max KB
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {outputFormat === 'png' ? (
-                    <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
-                      PNG exports use lossless compression. Switch to WebP or JPEG for target file size or quality control.
-                    </p>
-                  ) : compressionMode === 'quality' ? (
+                  {compressionMode === 'quality' && outputFormat !== 'png' && (
                     <div>
                       <div className="flex items-center justify-between">
                         <label
@@ -1648,41 +1627,12 @@ export default function App() {
                         <span>Higher fidelity</span>
                       </div>
                     </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <label
-                        htmlFor="target-kb-input"
-                        className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
-                      >
-                        Max Target File Size (KB)
-                      </label>
-                      <input
-                        id="target-kb-input"
-                        type="number"
-                        min={10}
-                        max={10000}
-                        value={targetMaxKb}
-                        disabled={selectedUpload.deleted}
-                        onChange={(e) => setTargetMaxKb(e.target.value)}
-                        className="font-mono-tabular w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white"
-                      />
-                      <div className="flex flex-wrap gap-1.5">
-                        {['100', '250', '500', '1000'].map((kb) => (
-                          <button
-                            key={kb}
-                            type="button"
-                            onClick={() => setTargetMaxKb(kb)}
-                            className={`rounded-md border px-2.5 py-1 font-mono-tabular text-xs font-medium whitespace-nowrap shrink-0 ${
-                              targetMaxKb === kb
-                                ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
-                            }`}
-                          >
-                            {kb} KB
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  )}
+
+                  {outputFormat === 'png' && compressionMode === 'quality' && (
+                    <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+                      PNG uses lossless compression. Enable Exact Photo Size below or switch to WebP/JPEG for quality control.
+                    </p>
                   )}
 
                   <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
@@ -1690,6 +1640,142 @@ export default function App() {
                   </p>
                 </div>
               )}
+
+              {/* Always-Visible Desired Photo File Size Control */}
+              <div className="mt-5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="target-size-toggle"
+                    className="text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                  >
+                    Desired Photo Size
+                  </label>
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-900">
+                    <button
+                      type="button"
+                      disabled={selectedUpload.deleted}
+                      onClick={() => setCompressionMode('quality')}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        compressionMode === 'quality'
+                          ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                          : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                      }`}
+                    >
+                      Auto
+                    </button>
+                    <button
+                      id="target-size-toggle"
+                      type="button"
+                      disabled={selectedUpload.deleted}
+                      onClick={() => setCompressionMode('target-kb')}
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        compressionMode === 'target-kb'
+                          ? 'bg-[#D71921] text-white'
+                          : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                      }`}
+                    >
+                      Exact Size
+                    </button>
+                  </div>
+                </div>
+
+                {compressionMode === 'target-kb' ? (
+                  <div className="mt-3 space-y-2.5">
+                    <div className="flex gap-2">
+                      <input
+                        id="target-size-input"
+                        type="number"
+                        min={targetSizeUnit === 'MB' ? 0.05 : 10}
+                        max={targetSizeUnit === 'MB' ? 50 : 50000}
+                        step={targetSizeUnit === 'MB' ? 0.1 : 10}
+                        value={targetSizeValue}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setTargetSizeValue(e.target.value)}
+                        placeholder={targetSizeUnit === 'MB' ? '1.5' : '250'}
+                        aria-label="Target photo size"
+                        className="font-mono-tabular min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-950 focus:border-zinc-950 focus:outline-none disabled:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white"
+                      />
+                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900 shrink-0">
+                        {(['KB', 'MB'] as const).map((unit) => (
+                          <button
+                            key={unit}
+                            type="button"
+                            disabled={selectedUpload.deleted}
+                            onClick={() => {
+                              if (unit === targetSizeUnit) return;
+                              const num = Number(targetSizeValue);
+                              if (Number.isFinite(num) && num > 0) {
+                                if (unit === 'MB') {
+                                  setTargetSizeValue(String(Math.max(0.1, Number((num / 1024).toFixed(2)))));
+                                } else {
+                                  setTargetSizeValue(String(Math.max(10, Math.round(num * 1024))));
+                                }
+                              }
+                              setTargetSizeUnit(unit);
+                            }}
+                            className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                              targetSizeUnit === unit
+                                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                            }`}
+                          >
+                            {unit}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { label: '50 KB', val: '50', unit: 'KB' },
+                          { label: '100 KB', val: '100', unit: 'KB' },
+                          { label: '250 KB', val: '250', unit: 'KB' },
+                          { label: '500 KB', val: '500', unit: 'KB' },
+                          { label: '1 MB', val: '1', unit: 'MB' },
+                          { label: '2 MB', val: '2', unit: 'MB' },
+                        ] as const
+                      ).map((preset) => {
+                        const isActive =
+                          targetSizeValue === preset.val && targetSizeUnit === preset.unit;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            disabled={selectedUpload.deleted}
+                            onClick={() => {
+                              setTargetSizeValue(preset.val);
+                              setTargetSizeUnit(preset.unit);
+                            }}
+                            className={`rounded-md border px-2 py-1 font-mono-tabular text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              isActive
+                                ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      <input
+                        type="checkbox"
+                        checked={autoScaleToTarget}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) => setAutoScaleToTarget(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950 dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                      <span>Auto-shrink dimensions if needed to fit size</span>
+                    </label>
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Switch to <span className="font-medium text-zinc-700 dark:text-zinc-300">Exact Size</span> to enter a target KB or MB file size.
+                  </p>
+                )}
+              </div>
 
               {/* Action Buttons */}
               <div className="mt-6 space-y-2.5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
