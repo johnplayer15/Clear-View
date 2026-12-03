@@ -1,4 +1,4 @@
-import { Download, Eye, Trash2 } from 'lucide-react';
+import { Archive, Download, Eye, Layers, Trash2 } from 'lucide-react';
 import type { ResultItem, UploadItem } from '../types.ts';
 import { calcSavingsPercent, formatBytes, formatCountdown, formatTimeClock } from '../utils/format.ts';
 
@@ -7,9 +7,12 @@ interface RetentionVaultProps {
   results: ResultItem[];
   nowMs: number;
   selectedUploadId: string | null;
+  isBatchProcessing: boolean;
   onSelectUpload: (uploadId: string) => void;
   onDownloadResult: (result: ResultItem) => void;
   onDownloadAllReady: () => void;
+  onDownloadZip: () => void;
+  onApplySettingsToAll: () => void;
   onDeleteUploadNow: (uploadId: string) => void;
   onDeleteResultNow: (resultId: string) => void;
   onClearDeleted: () => void;
@@ -20,14 +23,18 @@ export function RetentionVault({
   results,
   nowMs,
   selectedUploadId,
+  isBatchProcessing,
   onSelectUpload,
   onDownloadResult,
   onDownloadAllReady,
+  onDownloadZip,
+  onApplySettingsToAll,
   onDeleteUploadNow,
   onDeleteResultNow,
   onClearDeleted,
 }: RetentionVaultProps) {
   const hasDeleted = uploads.some((u) => u.deleted) || results.some((r) => r.deleted);
+  const activeUploadCount = uploads.filter((u) => !u.deleted).length;
   const downloadableCount = results.filter((r) => !r.deleted && r.hasBlob).length;
 
   return (
@@ -43,6 +50,29 @@ export function RetentionVault({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {activeUploadCount > 1 && (
+            <button
+              type="button"
+              disabled={isBatchProcessing}
+              onClick={onApplySettingsToAll}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-900 whitespace-nowrap shrink-0"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>{isBatchProcessing ? 'Applying...' : `Apply Settings to All (${activeUploadCount})`}</span>
+            </button>
+          )}
+
+          {downloadableCount >= 1 && (
+            <button
+              type="button"
+              onClick={onDownloadZip}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#D71921] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#b8141b] whitespace-nowrap shrink-0"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span>Download ZIP ({downloadableCount})</span>
+            </button>
+          )}
+
           {downloadableCount > 1 && (
             <button
               type="button"
@@ -50,7 +80,7 @@ export function RetentionVault({
               className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Download All ({downloadableCount})</span>
+              <span>Download Separate ({downloadableCount})</span>
             </button>
           )}
 
@@ -73,7 +103,7 @@ export function RetentionVault({
             No pictures in the temporary vault
           </p>
           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Upload one or more pictures above to track their 3-minute source purge and 5-minute result purge timers.
+            Upload or paste (Ctrl+V) one or more pictures above to track their 3-minute source purge and 5-minute result purge timers.
           </p>
         </div>
       ) : (

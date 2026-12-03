@@ -1,10 +1,29 @@
 const CREDENTIALS_STORAGE_KEY = 'clearframe_auth_credentials_v1';
+const LOGIN_GATE_STORAGE_KEY = 'clearframe_login_gate_enabled_v1';
 const AUTH_SALT = 'clearframe-naave-2026-salt';
 
 // Precomputed SHA-256 hex of `${AUTH_SALT}:admin:admin` verified dynamically when default is active
 interface StoredCredentials {
   username: string;
   hashHex: string;
+}
+
+export function isLoginGateEnabled(): boolean {
+  try {
+    const raw = window.localStorage.getItem(LOGIN_GATE_STORAGE_KEY);
+    if (raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function setLoginGateEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(LOGIN_GATE_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 async function sha256Hex(input: string): Promise<string> {

@@ -1,39 +1,61 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import JSZip from 'jszip';
 import {
   AlertCircle,
+  Bookmark,
   Check,
   Clock,
   Copy,
   Download,
+  FileSearch,
   FlipHorizontal2,
   FlipVertical2,
   ImagePlus,
-  KeyRound,
   Link2,
   Loader2,
   LogOut,
   Moon,
+  Plus,
   RotateCcw,
   RotateCw,
+  Shield,
   Sparkles,
   Sun,
   Trash2,
   Unlink2,
   Upload,
+  X,
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal.tsx';
 import { CompareCanvas, type PreviewMode } from './components/CompareCanvas.tsx';
 import { LoginPage } from './components/LoginPage.tsx';
+import { MetadataModal } from './components/MetadataModal.tsx';
 import { RetentionVault } from './components/RetentionVault.tsx';
 import type {
+  BackgroundConfig,
+  CompressionMode,
+  CropRect,
+  ExtractedMetadata,
   OutputFormat,
+  PrivacyBrushStroke,
   ResizeFit,
   ResultItem,
   ResultRecord,
   RotationDegrees,
+  ScaleMode,
+  SizeUnit,
+  StudioPreset,
   UploadItem,
   UploadRecord,
+  WatermarkConfig,
+  WatermarkPosition,
 } from './types.ts';
+import {
+  getActiveUsernameHint,
+  isLoginGateEnabled,
+  setLoginGateEnabled,
+} from './utils/auth.ts';
+import { inspectBlobMetadata } from './utils/exifInspector.ts';
 import { calcSavingsPercent, formatBytes, formatCountdown, formatTimeClock } from './utils/format.ts';
 import {
   inspectImageFile,
@@ -54,12 +76,81 @@ import {
 } from './utils/vaultDb.ts';
 
 type ControlTab = 'dimensions' | 'transform' | 'export';
-type ScaleMode = 'resize' | 'upscale';
-type CompressionMode = 'quality' | 'target-kb';
-type SizeUnit = 'KB' | 'MB';
 type ThemeMode = 'dark' | 'light';
 
 const THEME_STORAGE_KEY = 'clearframe_theme';
+const PRESETS_STORAGE_KEY = 'clearframe_studio_presets_v1';
+
+const BUILT_IN_PRESETS: StudioPreset[] = [
+  {
+    id: 'builtin-blog',
+    name: 'Blog 1200px · ≤150KB',
+    builtIn: true,
+    scaleMode: 'resize',
+    width: 1200,
+    height: null,
+    fitMode: 'inside',
+    withoutEnlargement: true,
+    upscaleFactor: 2,
+    sharpen: 15,
+    outputFormat: 'webp',
+    compressionMode: 'target-kb',
+    quality: 82,
+    targetSizeValue: '150',
+    targetSizeUnit: 'KB',
+    autoScaleToTarget: true,
+    grayscale: false,
+  },
+  {
+    id: 'builtin-passport',
+    name: 'Passport 600×600 · ≤200KB',
+    builtIn: true,
+    scaleMode: 'resize',
+    width: 600,
+    height: 600,
+    fitMode: 'cover',
+    withoutEnlargement: false,
+    upscaleFactor: 2,
+    sharpen: 10,
+    outputFormat: 'jpeg',
+    compressionMode: 'target-kb',
+    quality: 85,
+    targetSizeValue: '200',
+    targetSizeUnit: 'KB',
+    autoScaleToTarget: false,
+    grayscale: false,
+  },
+  {
+    id: 'builtin-social',
+    name: 'Social 4:5 · 1080px WebP',
+    builtIn: true,
+    scaleMode: 'resize',
+    width: 1080,
+    height: 1350,
+    fitMode: 'cover',
+    withoutEnlargement: true,
+    upscaleFactor: 2,
+    sharpen: 10,
+    outputFormat: 'webp',
+    compressionMode: 'quality',
+    quality: 84,
+    targetSizeValue: '250',
+    targetSizeUnit: 'KB',
+    autoScaleToTarget: true,
+    grayscale: false,
+  },
+];
+
+function loadSavedPresets(): StudioPreset[] {
+  try {
+    const raw = window.localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -88,7 +179,10 @@ const UPSCALE_MULTIPLIERS = [1.5, 2, 3, 4] as const;
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
-  const [authenticatedUser, setAuthenticatedUser] = useState<string | null>(null);
+  const [loginGateEnabled, setLoginGateEnabledState] = useState<boolean>(() => isLoginGateEnabled());
+  const [authenticatedUser, setAuthenticatedUser] = useState<string | null>(() =>
+    isLoginGateEnabled() ? null : getActiveUsernameHint()
+  );
   const [showAccountModal, setShowAccountModal] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -104,6 +198,7 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isBatchProcessing, setIsBatchProcessing] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -131,6 +226,33 @@ export default function App() {
   const [contrast, setContrast] = useState(100);
   const [saturation, setSaturation] = useState(100);
   const [grayscale, setGrayscale] = useState(false);
+
+  // Interactive Crop, Privacy Brush, Background & Watermark
+  const [cropRect, setCropRect] = useState<CropRect | null>(null);
+  const [privacyStrokes, setPrivacyStrokes] = useState<PrivacyBrushStroke[]>([]);
+  const [backgroundConfig, setBackgroundConfig] = useState<BackgroundConfig>({
+    removeEdgeBackground: false,
+    tolerance: 24,
+    fillMode: 'transparent',
+    customColor: '#ffffff',
+  });
+  const [watermarkConfig, setWatermarkConfig] = useState<WatermarkConfig>({
+    enabled: false,
+    text: '© ClearFrame',
+    position: 'bottom-right',
+    opacity: 75,
+    sizePercent: 4,
+    color: 'white',
+  });
+
+  // Metadata Inspector & Saved Presets
+  const [metadataModalData, setMetadataModalData] = useState<{
+    filename: string;
+    metadata: ExtractedMetadata;
+  } | null>(null);
+  const [customPresets, setCustomPresets] = useState<StudioPreset[]>(() => loadSavedPresets());
+  const [isSavingPreset, setIsSavingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
 
   // Compression & Export
   const [outputFormat, setOutputFormat] = useState<OutputFormat>('webp');
@@ -307,6 +429,8 @@ export default function App() {
     setContrast(100);
     setSaturation(100);
     setGrayscale(false);
+    setCropRect(null);
+    setPrivacyStrokes([]);
   }, []);
 
   const handleSelectScaleMode = (nextMode: ScaleMode) => {
@@ -356,6 +480,18 @@ export default function App() {
         contrast: number;
         saturation: number;
         grayscale: boolean;
+        cropRect?: CropRect | null;
+        privacyStrokes?: PrivacyBrushStroke[];
+        background?: BackgroundConfig;
+        watermark?: WatermarkConfig;
+        fitMode?: ResizeFit;
+        outputFormat?: OutputFormat;
+        compressionMode?: CompressionMode;
+        quality?: number;
+        targetSizeValue?: string;
+        targetSizeUnit?: SizeUnit;
+        autoScaleToTarget?: boolean;
+        skipTargetBytes?: boolean;
       }
     ): Promise<ResultRecord[]> => {
       if (uploadRec.deleted || !uploadRec.blob) {
@@ -371,11 +507,15 @@ export default function App() {
         const parsedW = wStr.trim() === '' ? null : Number(wStr);
         const parsedH = hStr.trim() === '' ? null : Number(hStr);
 
+        const effCompMode = overrideOpts?.compressionMode ?? compressionMode;
+        const effTargetVal = overrideOpts?.targetSizeValue ?? targetSizeValue;
+        const effTargetUnit = overrideOpts?.targetSizeUnit ?? targetSizeUnit;
+
         const parsedTargetBytes = (() => {
-          if (compressionMode !== 'target-kb') return null;
-          const numeric = Number(targetSizeValue);
+          if (overrideOpts?.skipTargetBytes || effCompMode !== 'target-kb') return null;
+          const numeric = Number(effTargetVal);
           if (!Number.isFinite(numeric) || numeric <= 0) return null;
-          const multiplier = targetSizeUnit === 'MB' ? 1024 * 1024 : 1024;
+          const multiplier = effTargetUnit === 'MB' ? 1024 * 1024 : 1024;
           return Math.max(1024, Math.round(numeric * multiplier));
         })();
 
@@ -384,6 +524,13 @@ export default function App() {
           : scaleMode === 'upscale'
             ? false
             : withoutEnlargement;
+
+        const effFit = overrideOpts?.fitMode ?? fitMode;
+        const effFormat = overrideOpts?.outputFormat ?? outputFormat;
+        const effQuality = overrideOpts?.quality ?? quality;
+        const effAutoScale = overrideOpts?.autoScaleToTarget ?? autoScaleToTarget;
+        const effSharpen = overrideOpts ? overrideOpts.sharpen : sharpen;
+        const effRotation = overrideOpts ? overrideOpts.rotation : rotation;
 
         const processed = await processImageBlob(uploadRec.blob, uploadRec.originalName, {
           width:
@@ -394,23 +541,28 @@ export default function App() {
             parsedH !== null && Number.isFinite(parsedH)
               ? Math.min(MAX_OUTPUT_DIMENSION, Math.max(16, parsedH))
               : null,
-          format: outputFormat,
-          quality,
-          targetMaxBytes: overrideOpts ? null : parsedTargetBytes,
-          autoScaleToTarget,
-          fit: fitMode,
+          format: effFormat,
+          quality: effQuality,
+          targetMaxBytes: parsedTargetBytes,
+          autoScaleToTarget: effAutoScale,
+          fit: effFit,
           withoutEnlargement: effectiveNoEnlarge,
-          sharpen: overrideOpts ? overrideOpts.sharpen : sharpen,
-          rotation: overrideOpts ? overrideOpts.rotation : rotation,
+          sharpen: effSharpen,
+          rotation: effRotation,
           flipH: overrideOpts ? overrideOpts.flipH : flipH,
           flipV: overrideOpts ? overrideOpts.flipV : flipV,
           brightness: overrideOpts ? overrideOpts.brightness : brightness,
           contrast: overrideOpts ? overrideOpts.contrast : contrast,
           saturation: overrideOpts ? overrideOpts.saturation : saturation,
           grayscale: overrideOpts ? overrideOpts.grayscale : grayscale,
+          cropRect: overrideOpts && 'cropRect' in overrideOpts ? overrideOpts.cropRect : cropRect,
+          privacyStrokes:
+            overrideOpts && 'privacyStrokes' in overrideOpts ? overrideOpts.privacyStrokes : privacyStrokes,
+          background: overrideOpts?.background ?? backgroundConfig,
+          watermark: overrideOpts?.watermark ?? watermarkConfig,
         });
 
-        if (!overrideOpts && parsedTargetBytes !== null && !processed.hitTargetSize) {
+        if (!overrideOpts?.skipTargetBytes && parsedTargetBytes !== null && !processed.hitTargetSize) {
           setNoticeMessage(
             `Smallest possible size at current dimensions is ${formatBytes(processed.sizeBytes)}. Enable auto-resize dimensions to shrink further.`
           );
@@ -427,9 +579,9 @@ export default function App() {
           width: processed.width,
           height: processed.height,
           quality: processed.effectiveQuality,
-          fit: fitMode,
-          sharpen: overrideOpts ? overrideOpts.sharpen : sharpen,
-          rotation: overrideOpts ? overrideOpts.rotation : rotation,
+          fit: effFit,
+          sharpen: effSharpen,
+          rotation: effRotation,
           createdAt: now,
           abandonedAt: now + ABANDONED_TTL_MS,
           downloadedAt: null,
@@ -485,6 +637,10 @@ export default function App() {
       contrast,
       saturation,
       grayscale,
+      cropRect,
+      privacyStrokes,
+      backgroundConfig,
+      watermarkConfig,
       syncStateFromRecords,
     ]
   );
@@ -540,6 +696,9 @@ export default function App() {
             contrast: 100,
             saturation: 100,
             grayscale: false,
+            cropRect: null,
+            privacyStrokes: [],
+            skipTargetBytes: true,
           });
         }
 
@@ -559,6 +718,37 @@ export default function App() {
     },
     [uploadRecords, resultRecords, runProcess, resetStudioTransforms]
   );
+
+  // Global Ctrl+V / Cmd+V clipboard image paste support
+  useEffect(() => {
+    if (!authenticatedUser) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imageFiles: File[] = [];
+      let idx = 1;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            const ext = item.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+            const fileName =
+              blob.name && blob.name !== 'image.png'
+                ? blob.name
+                : `clipboard-${Date.now()}-${idx}.${ext}`;
+            imageFiles.push(new File([blob], fileName, { type: blob.type || 'image/png' }));
+            idx++;
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void handleUploadFiles(imageFiles);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [authenticatedUser, handleUploadFiles]);
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -636,6 +826,200 @@ export default function App() {
     const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
     if (!uploadRec) return;
     void runProcess(uploadRec, uploadRecords, resultRecords);
+  };
+
+  const handleApplyCrop = () => {
+    if (!selectedUpload || selectedUpload.deleted) return;
+    const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
+    if (!uploadRec) return;
+    const cropToUse = cropRect ?? { x: 0.08, y: 0.08, w: 0.84, h: 0.84 };
+    setCropRect(cropToUse);
+    void runProcess(uploadRec, uploadRecords, resultRecords, {
+      width: targetWidth,
+      height: targetHeight,
+      withoutEnlargement,
+      sharpen,
+      rotation,
+      flipH,
+      flipV,
+      brightness,
+      contrast,
+      saturation,
+      grayscale,
+      cropRect: cropToUse,
+      privacyStrokes,
+    }).then(() => {
+      setPreviewMode('side-by-side');
+    });
+  };
+
+  const handleApplyPrivacy = () => {
+    if (!selectedUpload || selectedUpload.deleted) return;
+    const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
+    if (!uploadRec) return;
+    void runProcess(uploadRec, uploadRecords, resultRecords, {
+      width: targetWidth,
+      height: targetHeight,
+      withoutEnlargement,
+      sharpen,
+      rotation,
+      flipH,
+      flipV,
+      brightness,
+      contrast,
+      saturation,
+      grayscale,
+      cropRect,
+      privacyStrokes,
+    }).then(() => {
+      setPreviewMode('side-by-side');
+    });
+  };
+
+  const handleInspectMetadata = async () => {
+    if (!selectedUpload || selectedUpload.deleted) return;
+    const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
+    if (!uploadRec || !uploadRec.blob) return;
+    const metadata = await inspectBlobMetadata(uploadRec.blob, {
+      originalName: uploadRec.originalName,
+      format: uploadRec.format,
+      width: uploadRec.width,
+      height: uploadRec.height,
+      sizeBytes: uploadRec.sizeBytes,
+    });
+    setMetadataModalData({ filename: uploadRec.originalName, metadata });
+  };
+
+  const handleApplyPreset = (preset: StudioPreset) => {
+    setScaleMode(preset.scaleMode);
+    setFitMode(preset.fitMode);
+    setWithoutEnlargement(preset.withoutEnlargement);
+    setUpscaleFactor(preset.upscaleFactor);
+    setSharpen(preset.sharpen);
+    setOutputFormat(preset.outputFormat);
+    setCompressionMode(preset.compressionMode);
+    setQuality(preset.quality);
+    setTargetSizeValue(preset.targetSizeValue);
+    setTargetSizeUnit(preset.targetSizeUnit);
+    setAutoScaleToTarget(preset.autoScaleToTarget);
+    setGrayscale(preset.grayscale);
+
+    let nextW = preset.width ? String(preset.width) : '';
+    let nextH = preset.height ? String(preset.height) : '';
+    if (selectedUpload && preset.width && !preset.height && orientedDimensions.w > 0) {
+      const scaledW = preset.withoutEnlargement
+        ? Math.min(preset.width, orientedDimensions.w)
+        : preset.width;
+      nextW = String(scaledW);
+      nextH = String(Math.max(16, Math.round((scaledW / orientedDimensions.w) * orientedDimensions.h)));
+    } else if (selectedUpload && !preset.width && !preset.height) {
+      nextW = String(orientedDimensions.w);
+      nextH = String(orientedDimensions.h);
+    }
+    setTargetWidth(nextW);
+    setTargetHeight(nextH);
+
+    if (selectedUpload && !selectedUpload.deleted) {
+      const uploadRec = uploadRecords.find((u) => u.id === selectedUpload.id);
+      if (uploadRec) {
+        void runProcess(uploadRec, uploadRecords, resultRecords, {
+          width: nextW,
+          height: nextH,
+          withoutEnlargement: preset.withoutEnlargement,
+          sharpen: preset.sharpen,
+          rotation,
+          flipH,
+          flipV,
+          brightness,
+          contrast,
+          saturation,
+          grayscale: preset.grayscale,
+          fitMode: preset.fitMode,
+          outputFormat: preset.outputFormat,
+          compressionMode: preset.compressionMode,
+          quality: preset.quality,
+          targetSizeValue: preset.targetSizeValue,
+          targetSizeUnit: preset.targetSizeUnit,
+          autoScaleToTarget: preset.autoScaleToTarget,
+        });
+      }
+    }
+    setNoticeMessage(`Applied preset "${preset.name}".`);
+  };
+
+  const handleSaveCurrentPreset = () => {
+    const cleanName = newPresetName.trim();
+    if (!cleanName) return;
+    const preset: StudioPreset = {
+      id: `custom-${crypto.randomUUID()}`,
+      name: cleanName.slice(0, 36),
+      scaleMode,
+      width: targetWidth.trim() ? Number(targetWidth) : null,
+      height: targetHeight.trim() ? Number(targetHeight) : null,
+      fitMode,
+      withoutEnlargement,
+      upscaleFactor,
+      sharpen,
+      outputFormat,
+      compressionMode,
+      quality,
+      targetSizeValue,
+      targetSizeUnit,
+      autoScaleToTarget,
+      grayscale,
+    };
+    const next = [...customPresets, preset];
+    setCustomPresets(next);
+    try {
+      window.localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    setNewPresetName('');
+    setIsSavingPreset(false);
+    setNoticeMessage(`Saved preset "${preset.name}".`);
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    const next = customPresets.filter((p) => p.id !== presetId);
+    setCustomPresets(next);
+    try {
+      window.localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleApplySettingsToAll = async () => {
+    const activeUploads = uploadRecords.filter((u) => !u.deleted && u.blob);
+    if (activeUploads.length === 0) return;
+
+    setIsBatchProcessing(true);
+    setErrorMessage(null);
+    let workingResults = [...resultRecords];
+    try {
+      for (const up of activeUploads) {
+        const isCurrent = up.id === selectedUpload?.id;
+        workingResults = await runProcess(up, uploadRecords, workingResults, {
+          width: isCurrent ? targetWidth : scaleMode === 'upscale' ? String(Math.min(MAX_OUTPUT_DIMENSION, Math.round(up.width * upscaleFactor))) : targetWidth,
+          height: isCurrent ? targetHeight : scaleMode === 'upscale' ? String(Math.min(MAX_OUTPUT_DIMENSION, Math.round(up.height * upscaleFactor))) : targetHeight,
+          withoutEnlargement: scaleMode === 'upscale' ? false : withoutEnlargement,
+          sharpen,
+          rotation,
+          flipH,
+          flipV,
+          brightness,
+          contrast,
+          saturation,
+          grayscale,
+          cropRect: isCurrent ? cropRect : null,
+          privacyStrokes: isCurrent ? privacyStrokes : [],
+        });
+      }
+      setNoticeMessage(`Applied current studio settings to ${activeUploads.length} uploaded pictures.`);
+    } finally {
+      setIsBatchProcessing(false);
+    }
   };
 
   const triggerBrowserDownload = (blob: Blob, filename: string) => {
@@ -745,6 +1129,74 @@ export default function App() {
     }
   };
 
+  const handleDownloadZip = async () => {
+    const readyResults = resultRecords.filter((r) => !r.deleted && r.blob);
+    if (readyResults.length === 0) return;
+
+    setIsDownloading(true);
+    setErrorMessage(null);
+    try {
+      const zip = new JSZip();
+      const usedNames = new Set<string>();
+
+      for (const r of readyResults) {
+        if (!r.blob) continue;
+        let name = r.downloadFilename;
+        if (usedNames.has(name)) {
+          const dotIdx = name.lastIndexOf('.');
+          const stem = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+          const ext = dotIdx > 0 ? name.slice(dotIdx) : '';
+          let counter = 2;
+          while (usedNames.has(`${stem}-${counter}${ext}`)) counter++;
+          name = `${stem}-${counter}${ext}`;
+        }
+        usedNames.add(name);
+        zip.file(name, r.blob);
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      triggerBrowserDownload(zipBlob, `clearframe-batch-${readyResults.length}.zip`);
+
+      const now = Date.now();
+      const resultUpdates = new Map<string, ResultRecord>();
+      const uploadUpdates = new Map<string, UploadRecord>();
+
+      for (const r of readyResults) {
+        const updatedRes: ResultRecord = {
+          ...r,
+          downloadCount: r.downloadCount + 1,
+          downloadedAt: r.downloadedAt ?? now,
+          deleteAt: r.deleteAt ?? now + RESULT_DELETE_AFTER_DOWNLOAD_MS,
+        };
+        await saveResultRecord(updatedRes);
+        resultUpdates.set(updatedRes.id, updatedRes);
+
+        const linkedUpload = uploadRecords.find((u) => u.id === r.uploadId);
+        if (linkedUpload && !linkedUpload.deleted && linkedUpload.deleteAt === null) {
+          const updatedUp: UploadRecord = {
+            ...linkedUpload,
+            downloadTriggeredAt: now,
+            deleteAt: now + UPLOAD_DELETE_AFTER_DOWNLOAD_MS,
+          };
+          await saveUploadRecord(updatedUp);
+          uploadUpdates.set(updatedUp.id, updatedUp);
+        }
+      }
+
+      const nextUploads = uploadRecords.map((u) => uploadUpdates.get(u.id) ?? u);
+      const nextResults = resultRecords.map((r) => resultUpdates.get(r.id) ?? r);
+      syncStateFromRecords(nextUploads, nextResults);
+
+      setNoticeMessage(
+        `Exported ${readyResults.length} pictures in ZIP archive. 3:00 source & 5:00 result deletion timers started.`
+      );
+    } catch {
+      setErrorMessage('Could not build ZIP archive.');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
   const handleCopyResult = async () => {
     if (!activeResult) return;
     const rec = resultRecords.find((r) => r.id === activeResult.id);
@@ -839,7 +1291,15 @@ export default function App() {
     fileInputRef.current?.click();
   };
 
-  if (!authenticatedUser) {
+  const handleToggleLoginGate = (enabled: boolean) => {
+    setLoginGateEnabled(enabled);
+    setLoginGateEnabledState(enabled);
+    if (!enabled && !authenticatedUser) {
+      setAuthenticatedUser(getActiveUsernameHint());
+    }
+  };
+
+  if (loginGateEnabled && !authenticatedUser) {
     return (
       <LoginPage
         theme={theme}
@@ -867,8 +1327,18 @@ export default function App() {
 
       {showAccountModal && (
         <AccountModal
+          loginGateEnabled={loginGateEnabled}
+          onToggleLoginGate={handleToggleLoginGate}
           onClose={() => setShowAccountModal(false)}
           onCredentialsUpdated={(newUser) => setAuthenticatedUser(newUser)}
+        />
+      )}
+
+      {metadataModalData && (
+        <MetadataModal
+          filename={metadataModalData.filename}
+          metadata={metadataModalData.metadata}
+          onClose={() => setMetadataModalData(null)}
         />
       )}
 
@@ -921,14 +1391,20 @@ export default function App() {
         </div>
       </header>
 
-      {/* Workspace Control Strip: Theme Switch (Black / White), Account, Sign Out */}
+      {/* Workspace Control Strip: Theme Switch (Black / White), Admin Dashboard, Sign Out */}
       <div className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-900 dark:bg-zinc-950/60">
         <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-6 py-2.5 text-xs">
           <div className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
-            <span>Signed in as</span>
+            <span>{loginGateEnabled ? 'Signed in as' : 'Direct access'}</span>
             <span className="font-mono-tabular font-semibold text-zinc-950 dark:text-white">
               {authenticatedUser}
             </span>
+            {!loginGateEnabled && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-500 dark:text-zinc-400">Login screen off</span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -969,18 +1445,20 @@ export default function App() {
               onClick={() => setShowAccountModal(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>Credentials</span>
+              <Shield className="h-3.5 w-3.5" />
+              <span>Admin Dashboard</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setAuthenticatedUser(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
+            {loginGateEnabled && (
+              <button
+                type="button"
+                onClick={() => setAuthenticatedUser(null)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/40 dark:hover:text-red-400 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Sign Out</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1057,7 +1535,7 @@ export default function App() {
                 {isUploading ? 'Inspecting and optimizing...' : 'Drop pictures here to start'}
               </h2>
               <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-                JPEG · PNG · WebP · AVIF · GIF · BMP · Batch upload supported · Up to 50 MB each
+                JPEG · PNG · WebP · AVIF · GIF · BMP · Drag &amp; drop or paste with Ctrl+V · Up to 50 MB each
               </p>
 
               <button
@@ -1073,7 +1551,85 @@ export default function App() {
           </section>
         ) : (
           /* Active Studio Workspace */
-          <section className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+          <section className="space-y-4">
+            {/* Saved Studio Presets Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 dark:text-zinc-300 whitespace-nowrap shrink-0">
+                  <Bookmark className="h-3.5 w-3.5 text-[#D71921]" />
+                  <span>Presets:</span>
+                </span>
+                {[...BUILT_IN_PRESETS, ...customPresets].map((preset) => (
+                  <div key={preset.id} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      disabled={selectedUpload.deleted}
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-700 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0 ${
+                        preset.builtIn ? 'rounded-md' : 'rounded-l-md border-r-0'
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                    {!preset.builtIn && (
+                      <button
+                        type="button"
+                        aria-label={`Delete preset ${preset.name}`}
+                        onClick={() => handleDeleteCustomPreset(preset.id)}
+                        className="rounded-r-md border border-zinc-200 bg-zinc-50 px-1.5 py-1 text-zinc-500 hover:bg-red-50 hover:text-[#D71921] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {isSavingPreset ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newPresetName}
+                      onChange={(e) => setNewPresetName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSaveCurrentPreset();
+                        if (e.key === 'Escape') setIsSavingPreset(false);
+                      }}
+                      placeholder="Preset name..."
+                      aria-label="New preset name"
+                      autoFocus
+                      className="w-36 rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCurrentPreset}
+                      className="rounded-md bg-zinc-950 px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#D71921] dark:bg-white dark:text-zinc-950 dark:hover:bg-[#D71921] dark:hover:text-white whitespace-nowrap shrink-0"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsSavingPreset(false)}
+                      className="rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsSavingPreset(true)}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Save Current</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
             {/* Left Stage: Preview & Live Countdown Strip */}
             <div className="space-y-4 lg:col-span-8">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-950">
@@ -1089,22 +1645,37 @@ export default function App() {
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{formatBytes(selectedUpload.sizeBytes)}</span>
+                    {!selectedUpload.deleted && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleInspectMetadata()}
+                          className="inline-flex items-center gap-1 font-sans text-xs font-medium text-zinc-700 underline decoration-zinc-400 underline-offset-2 hover:text-[#D71921] dark:text-zinc-300 dark:hover:text-[#ff4d55] whitespace-nowrap shrink-0"
+                        >
+                          <FileSearch className="h-3 w-3" />
+                          <span>Inspect EXIF</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
                   {(
                     [
                       { id: 'side-by-side', label: 'Side by Side' },
                       { id: 'split', label: 'Split Slider' },
                       { id: 'result', label: 'Result Only' },
+                      { id: 'crop', label: 'Crop' },
+                      { id: 'redact', label: 'Privacy Brush' },
                     ] as const
                   ).map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setPreviewMode(tab.id)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         previewMode === tab.id
                           ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
                           : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
@@ -1121,6 +1692,12 @@ export default function App() {
                 result={activeResult}
                 mode={previewMode}
                 isProcessing={isProcessing}
+                cropRect={cropRect}
+                onCropChange={setCropRect}
+                onApplyCrop={handleApplyCrop}
+                privacyStrokes={privacyStrokes}
+                onPrivacyStrokesChange={setPrivacyStrokes}
+                onApplyPrivacy={handleApplyPrivacy}
                 onUploadNewClick={openFilePicker}
               />
 
@@ -1565,6 +2142,235 @@ export default function App() {
                       <span>Monochrome (Black &amp; White)</span>
                     </label>
                   </div>
+
+                  {/* Background Removal & Solid Fill */}
+                  <div className="space-y-3 border-t border-zinc-200 pt-3.5 dark:border-zinc-800">
+                    <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Background Cutout &amp; Fill
+                    </span>
+
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={backgroundConfig.removeEdgeBackground}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) =>
+                          setBackgroundConfig((prev) => ({
+                            ...prev,
+                            removeEdgeBackground: e.target.checked,
+                          }))
+                        }
+                        className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950 dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                      <span>Remove solid edge background</span>
+                    </label>
+
+                    {backgroundConfig.removeEdgeBackground && (
+                      <div>
+                        <div className="flex justify-between text-xs">
+                          <span className="text-zinc-700 dark:text-zinc-300">Edge Tolerance</span>
+                          <span className="font-mono-tabular text-zinc-900 dark:text-zinc-100">
+                            {backgroundConfig.tolerance}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={5}
+                          max={80}
+                          value={backgroundConfig.tolerance}
+                          disabled={selectedUpload.deleted}
+                          onChange={(e) =>
+                            setBackgroundConfig((prev) => ({
+                              ...prev,
+                              tolerance: Number(e.target.value),
+                            }))
+                          }
+                          className="studio-slider mt-1.5 w-full"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <span className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                        Backdrop Fill
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                        {(
+                          [
+                            { id: 'transparent', label: 'Alpha' },
+                            { id: 'white', label: 'White' },
+                            { id: 'black', label: 'Black' },
+                            { id: 'custom', label: 'Color' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={selectedUpload.deleted}
+                            onClick={() =>
+                              setBackgroundConfig((prev) => ({ ...prev, fillMode: opt.id }))
+                            }
+                            className={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                              backgroundConfig.fillMode === opt.id
+                                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      {backgroundConfig.fillMode === 'custom' && (
+                        <div className="mt-2 flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={backgroundConfig.customColor}
+                            onChange={(e) =>
+                              setBackgroundConfig((prev) => ({
+                                ...prev,
+                                customColor: e.target.value,
+                              }))
+                            }
+                            aria-label="Custom background fill color"
+                            className="h-7 w-10 cursor-pointer rounded border border-zinc-300 bg-transparent p-0.5 dark:border-zinc-700"
+                          />
+                          <span className="font-mono-tabular text-xs text-zinc-600 dark:text-zinc-400">
+                            {backgroundConfig.customColor.toUpperCase()}
+                          </span>
+                        </div>
+                      )}
+                      {backgroundConfig.removeEdgeBackground &&
+                        backgroundConfig.fillMode === 'transparent' &&
+                        outputFormat === 'jpeg' && (
+                          <button
+                            type="button"
+                            onClick={() => setOutputFormat('png')}
+                            className="mt-1.5 text-[11px] font-medium text-[#D71921] hover:underline"
+                          >
+                            JPEG omits transparency — click to switch to PNG
+                          </button>
+                        )}
+                    </div>
+                  </div>
+
+                  {/* Text Watermark */}
+                  <div className="space-y-3 border-t border-zinc-200 pt-3.5 dark:border-zinc-800">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      <input
+                        type="checkbox"
+                        checked={watermarkConfig.enabled}
+                        disabled={selectedUpload.deleted}
+                        onChange={(e) =>
+                          setWatermarkConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                        }
+                        className="h-4 w-4 rounded border-zinc-300 text-zinc-950 focus:ring-zinc-950 dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                      <span>Text Watermark</span>
+                    </label>
+
+                    {watermarkConfig.enabled && (
+                      <div className="space-y-2.5">
+                        <input
+                          type="text"
+                          value={watermarkConfig.text}
+                          disabled={selectedUpload.deleted}
+                          onChange={(e) =>
+                            setWatermarkConfig((prev) => ({ ...prev, text: e.target.value }))
+                          }
+                          placeholder="Watermark text..."
+                          aria-label="Watermark text"
+                          className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-950 focus:border-zinc-950 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-white dark:focus:border-white"
+                        />
+
+                        <div className="grid grid-cols-5 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                          {(
+                            [
+                              { id: 'top-left', label: 'TL' },
+                              { id: 'top-right', label: 'TR' },
+                              { id: 'center', label: 'Center' },
+                              { id: 'bottom-left', label: 'BL' },
+                              { id: 'bottom-right', label: 'BR' },
+                            ] as Array<{ id: WatermarkPosition; label: string }>
+                          ).map((pos) => (
+                            <button
+                              key={pos.id}
+                              type="button"
+                              onClick={() =>
+                                setWatermarkConfig((prev) => ({ ...prev, position: pos.id }))
+                              }
+                              className={`rounded-md py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                                watermarkConfig.position === pos.id
+                                  ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                  : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                              }`}
+                            >
+                              {pos.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                          {(['white', 'black', 'red'] as const).map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() =>
+                                setWatermarkConfig((prev) => ({ ...prev, color: c }))
+                              }
+                              className={`rounded-md py-1 text-[11px] font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
+                                watermarkConfig.color === c
+                                  ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
+                                  : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
+                              }`}
+                            >
+                              {c}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex justify-between text-[11px] text-zinc-600 dark:text-zinc-400">
+                              <span>Opacity</span>
+                              <span className="font-mono-tabular">{watermarkConfig.opacity}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={15}
+                              max={100}
+                              value={watermarkConfig.opacity}
+                              onChange={(e) =>
+                                setWatermarkConfig((prev) => ({
+                                  ...prev,
+                                  opacity: Number(e.target.value),
+                                }))
+                              }
+                              className="studio-slider mt-1 w-full"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[11px] text-zinc-600 dark:text-zinc-400">
+                              <span>Size</span>
+                              <span className="font-mono-tabular">{watermarkConfig.sizePercent}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={2}
+                              max={12}
+                              value={watermarkConfig.sizePercent}
+                              onChange={(e) =>
+                                setWatermarkConfig((prev) => ({
+                                  ...prev,
+                                  sizePercent: Number(e.target.value),
+                                }))
+                              }
+                              className="studio-slider mt-1 w-full"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1849,6 +2655,7 @@ export default function App() {
                 )}
               </div>
             </aside>
+            </div>
           </section>
         )}
 
@@ -1858,9 +2665,12 @@ export default function App() {
           results={results}
           nowMs={nowMs}
           selectedUploadId={selectedUpload?.id ?? null}
+          isBatchProcessing={isBatchProcessing}
           onSelectUpload={handleSelectUpload}
           onDownloadResult={(res) => void handleDownloadResult(res)}
           onDownloadAllReady={() => void handleDownloadAllReady()}
+          onDownloadZip={() => void handleDownloadZip()}
+          onApplySettingsToAll={() => void handleApplySettingsToAll()}
           onDeleteUploadNow={(id) => void handleDeleteUploadNow(id)}
           onDeleteResultNow={(id) => void handleDeleteResultNow(id)}
           onClearDeleted={() => void handleClearDeleted()}

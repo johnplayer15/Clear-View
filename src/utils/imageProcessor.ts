@@ -1,4 +1,12 @@
-import type { OutputFormat, ResizeFit, RotationDegrees } from '../types.ts';
+import type {
+  BackgroundConfig,
+  CropRect,
+  OutputFormat,
+  PrivacyBrushStroke,
+  ResizeFit,
+  RotationDegrees,
+  WatermarkConfig,
+} from '../types.ts';
 
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB client-side limit
 export const MAX_OUTPUT_DIMENSION = 8000;
@@ -46,6 +54,10 @@ export interface ProcessImageOptions {
   contrast: number; // 50 - 150 (100 default)
   saturation: number; // 0 - 200 (100 default)
   grayscale: boolean;
+  cropRect?: CropRect | null;
+  privacyStrokes?: PrivacyBrushStroke[];
+  background?: BackgroundConfig;
+  watermark?: WatermarkConfig;
 }
 
 export interface ProcessedImageResult {
@@ -236,8 +248,289 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
 }
 
 /**
+ * Applies privacy redaction strokes (pixelation or Gaussian blur) in normalized [0..1] coordinates.
+ */
+function applyPrivacyStrokesToCanvas(
+  baseCanvas: HTMLCanvasElement,
+  strokes: PrivacyBrushStroke[]
+): void {
+  if (strokes.length === 0) return;
+  const w = baseCanvas.width;
+  const h = baseCanvas.height;
+  const baseCtx = baseCanvas.getContext('2d');
+  if (!baseCtx) return;
+
+  const minDim = Math.min(w, h);
+
+  // Build pixelate canvas once if needed
+  const hasPixelate = strokes.some((s) => s.mode === 'pixelate');
+  const hasBlur = strokes.some((s) => s.mode === 'blur');
+
+  let pixelCanvas: HTMLCanvasElement | null = null;
+  if (hasPixelate) {
+    const blockFactor = Math.max(10, Math.round(minDim * 0.022));
+    const smallW = Math.max(4, Math.round(w / blockFactor));
+    const smallH = Math.max(4, Math.round(h / blockFactor));
+    const tiny = createCanvas(smallW, smallH);
+    const tinyCtx = tiny.getContext('2d');
+    if (tinyCtx) {
+      tinyCtx.imageSmoothingEnabled = true;
+      tinyCtx.drawImage(baseCanvas, 0, 0, smallW, smallH);
+
+      pixelCanvas = createCanvas(w, h);
+      const pCtx = pixelCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.imageSmoothingEnabled = false;
+        pCtx.drawImage(tiny, 0, 0, w, h);
+      }
+    }
+  }
+
+  let blurCanvas: HTMLCanvasElement | null = null;
+  if (hasBlur) {
+    blurCanvas = createCanvas(w, h);
+    const bCtx = blurCanvas.getContext('2d');
+    if (bCtx) {
+      const blurPx = Math.max(6, Math.round(minDim * 0.028));
+      if ('filter' in bCtx) {
+        bCtx.filter = `blur(${blurPx}px)`;
+      }
+      bCtx.drawImage(baseCanvas, 0, 0, w, h);
+      bCtx.filter = 'none';
+    }
+  }
+
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    const effectSource = stroke.mode === 'pixelate' ? pixelCanvas : blurCanvas;
+    if (!effectSource) continue;
+
+    const lineWidth = Math.max(8, stroke.radiusRatio * minDim);
+    baseCtx.save();
+    baseCtx.beginPath();
+    const first = stroke.points[0];
+    baseCtx.moveTo(first.x * w, first.y * h);
+    if (stroke.points.length === 1) {
+      baseCtx.arc(first.x * w, first.y * h, lineWidth / 2, 0, Math.PI * 2);
+    } else {
+      for (let i = 1; i < stroke.points.length; i++) {
+        baseCtx.lineTo(stroke.points[i].x * w, stroke.points[i].y * h);
+      }
+      baseCtx.lineCap = 'round';
+      baseCtx.lineJoin = 'round';
+      baseCtx.lineWidth = lineWidth;
+    }
+
+    // Create a clip mask from the thick stroke using an offscreen alpha mask
+    baseCtx.restore();
+
+    const maskCanvas = createCanvas(w, h);
+    const maskCtx = maskCanvas.getContext('2d');
+    if (!maskCtx) continue;
+    maskCtx.fillStyle = '#000000';
+    maskCtx.strokeStyle = '#000000';
+    maskCtx.lineCap = 'round';
+    maskCtx.lineJoin = 'round';
+    maskCtx.lineWidth = lineWidth;
+
+    maskCtx.beginPath();
+    if (stroke.points.length === 1) {
+      maskCtx.arc(first.x * w, first.y * h, lineWidth / 2, 0, Math.PI * 2);
+      maskCtx.fill();
+    } else {
+      maskCtx.moveTo(first.x * w, first.y * h);
+      for (let i = 1; i < stroke.points.length; i++) {
+        maskCtx.lineTo(stroke.points[i].x * w, stroke.points[i].y * h);
+      }
+      maskCtx.stroke();
+    }
+
+    const maskedEffect = createCanvas(w, h);
+    const meCtx = maskedEffect.getContext('2d');
+    if (!meCtx) continue;
+    meCtx.drawImage(maskCanvas, 0, 0);
+    meCtx.globalCompositeOperation = 'source-in';
+    meCtx.drawImage(effectSource, 0, 0);
+
+    baseCtx.drawImage(maskedEffect, 0, 0);
+  }
+}
+
+/**
+ * Edge-connected flood-fill background knockout from image borders.
+ * Ideal for solid or studio backdrop photos and logos.
+ */
+function removeEdgeBackgroundFromCanvas(canvas: HTMLCanvasElement, tolerance: number): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+
+  // Sample 4 corners to find the dominant border backdrop color
+  const cornerCoords = [
+    [0, 0],
+    [w - 1, 0],
+    [0, h - 1],
+    [w - 1, h - 1],
+  ];
+  let refR = 0;
+  let refG = 0;
+  let refB = 0;
+  let samples = 0;
+  for (const [cx, cy] of cornerCoords) {
+    const idx = (cy * w + cx) * 4;
+    if (data[idx + 3] > 20) {
+      refR += data[idx];
+      refG += data[idx + 1];
+      refB += data[idx + 2];
+      samples++;
+    }
+  }
+  if (samples === 0) return;
+  refR /= samples;
+  refG /= samples;
+  refB /= samples;
+
+  const maxDistSq = Math.pow(tolerance * 2.1, 2);
+  const featherDistSq = Math.pow(tolerance * 2.55, 2);
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+
+  const enqueueIfMatch = (px: number, py: number) => {
+    const pos = py * w + px;
+    if (visited[pos]) return;
+    const idx = pos * 4;
+    if (data[idx + 3] === 0) {
+      visited[pos] = 1;
+      queue[tail++] = pos;
+      return;
+    }
+    const dr = data[idx] - refR;
+    const dg = data[idx + 1] - refG;
+    const db = data[idx + 2] - refB;
+    const distSq = dr * dr + dg * dg + db * db;
+    if (distSq <= maxDistSq) {
+      visited[pos] = 1;
+      queue[tail++] = pos;
+    }
+  };
+
+  // Seed along all 4 edges
+  for (let x = 0; x < w; x++) {
+    enqueueIfMatch(x, 0);
+    enqueueIfMatch(x, h - 1);
+  }
+  for (let y = 0; y < h; y++) {
+    enqueueIfMatch(0, y);
+    enqueueIfMatch(w - 1, y);
+  }
+
+  while (head < tail) {
+    const pos = queue[head++];
+    const idx = pos * 4;
+    data[idx + 3] = 0;
+
+    const px = pos % w;
+    const py = (pos - px) / w;
+    if (px > 0) enqueueIfMatch(px - 1, py);
+    if (px < w - 1) enqueueIfMatch(px + 1, py);
+    if (py > 0) enqueueIfMatch(px, py - 1);
+    if (py < h - 1) enqueueIfMatch(px, py + 1);
+  }
+
+  // Soft 1px fringe smoothing for pixels adjacent to removed background
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const pos = y * w + x;
+      if (visited[pos]) continue;
+      const hasTransparentNeighbor =
+        visited[pos - 1] || visited[pos + 1] || visited[pos - w] || visited[pos + w];
+      if (!hasTransparentNeighbor) continue;
+      const idx = pos * 4;
+      const dr = data[idx] - refR;
+      const dg = data[idx + 1] - refG;
+      const db = data[idx + 2] - refB;
+      const distSq = dr * dr + dg * dg + db * db;
+      if (distSq <= featherDistSq) {
+        data[idx + 3] = Math.round(data[idx + 3] * 0.45);
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+/**
+ * Draws crisp text watermark on output canvas.
+ */
+function drawWatermarkOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  watermark: WatermarkConfig
+): void {
+  const text = watermark.text.trim();
+  if (!watermark.enabled || !text) return;
+
+  const minDim = Math.min(w, h);
+  const fontSize = Math.max(12, Math.round((watermark.sizePercent / 100) * minDim));
+  const pad = Math.max(12, Math.round(minDim * 0.035));
+
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, Math.max(0.1, watermark.opacity / 100));
+  ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
+
+  const colorHex =
+    watermark.color === 'red'
+      ? '#D71921'
+      : watermark.color === 'black'
+        ? '#09090b'
+        : '#ffffff';
+
+  ctx.fillStyle = colorHex;
+  ctx.shadowColor = watermark.color === 'black' ? 'rgba(255,255,255,0.45)' : 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.14));
+  ctx.shadowOffsetY = 1;
+
+  let x = w - pad;
+  let y = h - pad;
+  if (watermark.position === 'bottom-right') {
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    x = w - pad;
+    y = h - pad;
+  } else if (watermark.position === 'bottom-left') {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    x = pad;
+    y = h - pad;
+  } else if (watermark.position === 'top-right') {
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    x = w - pad;
+    y = pad;
+  } else if (watermark.position === 'top-left') {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    x = pad;
+    y = pad;
+  } else {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    x = w / 2;
+    y = h / 2;
+  }
+
+  ctx.fillText(text, x, y, Math.max(40, w - pad * 2));
+  ctx.restore();
+}
+
+/**
  * Applies an edge-enhancing convolution sharpen pass directly on ImageData.
- * Especially effective after 1.5x–4x image upscaling.
  */
 function applySharpenFilter(ctx: CanvasRenderingContext2D, width: number, height: number, amount: number): void {
   if (amount <= 0) return;
@@ -309,12 +602,45 @@ export async function processImageBlob(
     const rawH = decoded.height;
     const source: CanvasImageSource = decoded.bitmap ?? decoded.img!;
 
-    // Step 1: Apply rotation, flips, and tone adjustments on an oriented base canvas
+    // Step 1a: Draw raw source so privacy strokes & crop align 1:1 with CompareCanvas original preview
+    let preTransformCanvas = createCanvas(rawW, rawH);
+    const preCtx = preTransformCanvas.getContext('2d');
+    if (!preCtx) throw new Error('Canvas 2D context is unavailable.');
+    preCtx.drawImage(source, 0, 0, rawW, rawH);
+
+    // Step 1b: Optional privacy brush strokes (in raw source normalized coordinates)
+    if (options.privacyStrokes && options.privacyStrokes.length > 0) {
+      applyPrivacyStrokesToCanvas(preTransformCanvas, options.privacyStrokes);
+    }
+
+    // Step 1c: Optional interactive crop box (in raw source normalized coordinates)
+    if (options.cropRect) {
+      const cx = Math.max(0, Math.min(0.95, options.cropRect.x));
+      const cy = Math.max(0, Math.min(0.95, options.cropRect.y));
+      const cw = Math.max(0.05, Math.min(1 - cx, options.cropRect.w));
+      const ch = Math.max(0.05, Math.min(1 - cy, options.cropRect.h));
+
+      const cropX = Math.round(cx * rawW);
+      const cropY = Math.round(cy * rawH);
+      const cropW = Math.max(16, Math.round(cw * rawW));
+      const cropH = Math.max(16, Math.round(ch * rawH));
+
+      const croppedCanvas = createCanvas(cropW, cropH);
+      const cCtx = croppedCanvas.getContext('2d');
+      if (cCtx) {
+        cCtx.drawImage(preTransformCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+        preTransformCanvas = croppedCanvas;
+      }
+    }
+
+    // Step 1d: Apply rotation, flips, and tone adjustments
+    const baseW = preTransformCanvas.width;
+    const baseH = preTransformCanvas.height;
     const swapped = options.rotation === 90 || options.rotation === 270;
-    const orientedW = swapped ? rawH : rawW;
-    const orientedH = swapped ? rawW : rawH;
-    const orientedCanvas = createCanvas(orientedW, orientedH);
-    const orientedCtx = orientedCanvas.getContext('2d');
+    const orientedW = swapped ? baseH : baseW;
+    const orientedH = swapped ? baseW : baseH;
+    const workingBase = createCanvas(orientedW, orientedH);
+    const orientedCtx = workingBase.getContext('2d');
     if (!orientedCtx) throw new Error('Canvas 2D context is unavailable.');
 
     const filters: string[] = [];
@@ -330,26 +656,31 @@ export async function processImageBlob(
     orientedCtx.translate(orientedW / 2, orientedH / 2);
     orientedCtx.rotate((options.rotation * Math.PI) / 180);
     orientedCtx.scale(options.flipH ? -1 : 1, options.flipV ? -1 : 1);
-    orientedCtx.drawImage(source, -rawW / 2, -rawH / 2, rawW, rawH);
+    orientedCtx.drawImage(preTransformCanvas, -baseW / 2, -baseH / 2, baseW, baseH);
     orientedCtx.restore();
     orientedCtx.filter = 'none';
 
+    // Step 1e: Optional edge-connected background knockout
+    if (options.background?.removeEdgeBackground) {
+      removeEdgeBackgroundFromCanvas(workingBase, options.background.tolerance);
+    }
+
     const { sx, sy, sw, sh, dw, dh } = computeTargetDimensions(
-      orientedW,
-      orientedH,
+      workingBase.width,
+      workingBase.height,
       options.width,
       options.height,
       options.fit,
       options.withoutEnlargement
     );
 
-    // Step 2: Crop region
+    // Step 2: Fit-crop region
     let currentCanvas = createCanvas(sw, sh);
     const cropCtx = currentCanvas.getContext('2d');
     if (!cropCtx) throw new Error('Canvas 2D context is unavailable.');
     cropCtx.imageSmoothingEnabled = true;
     cropCtx.imageSmoothingQuality = 'high';
-    cropCtx.drawImage(orientedCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    cropCtx.drawImage(workingBase, sx, sy, sw, sh, 0, 0, sw, sh);
 
     let curW = sw;
     let curH = sh;
@@ -408,8 +739,15 @@ export async function processImageBlob(
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas 2D context is unavailable.');
 
-      if (options.format === 'jpeg') {
+      const bgFill = options.background?.fillMode ?? 'transparent';
+      if (bgFill === 'white' || (bgFill === 'transparent' && options.format === 'jpeg')) {
         ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+      } else if (bgFill === 'black') {
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, outW, outH);
+      } else if (bgFill === 'custom' && options.background?.customColor) {
+        ctx.fillStyle = options.background.customColor;
         ctx.fillRect(0, 0, outW, outH);
       }
 
@@ -419,6 +757,10 @@ export async function processImageBlob(
 
       if (options.sharpen > 0) {
         applySharpenFilter(ctx, outW, outH, options.sharpen);
+      }
+
+      if (options.watermark?.enabled) {
+        drawWatermarkOnCanvas(ctx, outW, outH, options.watermark);
       }
       return canvas;
     };
@@ -473,8 +815,6 @@ export async function processImageBlob(
       let attemptCanvas = renderAtDimensions(finalW, finalH);
       let attempt = await findBestQualityUnderTarget(attemptCanvas, targetBytes);
 
-      // If quality reduction alone cannot fit the target size and autoScaleToTarget is enabled,
-      // progressively downscale dimensions until the file fits under targetBytes.
       if (!attempt.fits && options.autoScaleToTarget !== false) {
         for (let step = 0; step < 6 && !attempt.fits; step++) {
           const ratio = Math.sqrt(targetBytes / attempt.blob.size) * 0.92;
